@@ -2,6 +2,16 @@
 
 A co-op add-on for **Voices of the Void 0.9.0n**, played with the **Multivoid** mod (0.9.292). The host's custom folders (pictures, music, VHS videos, VEmu games) reach every player, and walls, pictures, TVs, radios, shared music and console video stay in sync. True netplay for VEmu's games is a separate mod, **VotV True Netplay** ([VotV-VEmu-True-Netplay](https://github.com/AlexUnknown37/VotV-VEmu-True-Netplay)); Folder Sync works without it.
 
+## VEmu console games: join through the video
+
+With the **VEmu** mod, a console game one player runs is shared with everyone, no extra mod needed:
+
+- **Watch.** Walk up to the TV the console is plugged into: you see and hear the game as a live video stream from the owner's PC. You do not need the ROM.
+- **Join and play.** The owner ticks **Let other players join my game as player 2 to 4** in the F8 menu. At that TV, press **F9** to take a controller and play; F9 again gives it back. Seats are handed out in order: the owner is always player 1, the first to take a controller is player 2, the next player 3, then player 4. Keyboard or gamepad. The game runs on the owner's PC only, so you feel the connection's delay.
+- **ROM offer.** A player who does not have the game gets a notice and can download it from the owner in F8, or just keep watching.
+
+With **VotV True Netplay** also installed, a player who has the same game runs it on their own PC instead and only the button presses travel (no video delay). Players with and without it can share one console.
+
 What the mod does for players, and how to install it: [packaging/standalone/README.md](packaging/standalone/README.md). Changes: [packaging/standalone/CHANGELOG.md](packaging/standalone/CHANGELOG.md).
 
 ## Layout
