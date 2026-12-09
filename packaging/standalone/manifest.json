@@ -1,0 +1,10 @@
+{
+  "name": "VotVFolderSync",
+  "version_number": "0.5.0",
+  "website_url": "",
+  "description": "Test build: syncs the Custom folder, custom pictures, TV and radio playback and wall-builder walls over stock Multivoid, and with VEmu shows a friend's console game on your TV. Press F8.",
+  "dependencies": [
+    "Thunderstore-unreal_shimloader-1.1.7",
+    "Pelmentor-Multivoid-0.9.292"
+  ]
+}
