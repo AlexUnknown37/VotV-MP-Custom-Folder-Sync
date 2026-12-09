@@ -27,7 +27,7 @@ This is an early test build. The adapter accepts two fingerprinted stock Multivo
 
 ## Game consoles (with the VEmu mod)
 
-Only for SNES games on the `bsnes2014_balanced` core, and only on VotV 0.9.0n. Made for **VEmu 1.1.1** (which needs the ReFusion mod; a mod manager installs it with VEmu). VEmu 0.9.9 worked with earlier builds of this test and was not tested again. Set VEmu's **RHI Mode** to 0 (D3D11): VEmu recommends D3D12, but this mod needs DirectX 11.
+Tested in the game with SNES games on the `bsnes2014_balanced` core and an NES game on `fceumm`; other VEmu systems may work and were not tried in the game. Only on VotV 0.9.0n. Made for **VEmu 1.1.1** (which needs the ReFusion mod; a mod manager installs it with VEmu). VEmu 0.9.9 worked with earlier builds of this test and was not tested again. Set VEmu's **RHI Mode** to 0 (D3D11): VEmu recommends D3D12, but this mod needs DirectX 11.
 
 - **Watching.** When a player runs a game on a VEmu console plugged into a TV, walk up to that TV: you see and hear the game as a live video. You do not need the ROM. F8 shows who has a console on under **Game consoles**.
 - **Playing along.** The console's owner ticks **Let other players join my game as player 2 to 4** in F8. At the TV, press **F9** to take a controller and F9 again to give it back. Keys: arrows, Z X A S = B A Y X, Q W = L R, Enter = Start, Right Shift = Select; a gamepad works too. While you hold a controller your character does not walk. The game runs on the owner's PC only, so you feel the connection's delay.

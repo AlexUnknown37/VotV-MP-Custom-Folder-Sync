@@ -105,7 +105,7 @@ int PortOf(const Stream& stream, int slot) { // 1..3, or 0 when that player has 
 }
 std::string Con(int owner, const Stream& s) {
     json con{{"op", "con"}, {"owner", owner}, {"on", s.on}, {"join", s.join}, {"tv", s.tv}, {"seats", {s.seats[0], s.seats[1], s.seats[2]}}};
-    if (s.net) con["net"] = {s.net.rom, s.net.size, s.net.core};
+    if (s.net) con["net"] = {s.net.rom, s.net.size, s.net.core, s.net.coreFile};
     return con.dump(-1, ' ', false, json::error_handler_t::replace); // tv comes from another player
 }
 bool SendText(int slot, const std::string& text) {
@@ -333,6 +333,12 @@ void Relay(int target, std::vector<uint8_t> body) {
 }
 bool IsHash(const std::string& text) {
     return text.size() == 64 && std::all_of(text.begin(), text.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+// A core's plain file name in VEmu's cores folder, from another player: no folder, no "..", nothing but a core.
+bool IsCoreFile(const std::string& text) {
+    return text.size() > 13 && text.size() <= 64 && text.ends_with("_libretro.dll")
+        && std::all_of(text.begin(), text.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.'; })
+        && text.find("..") == std::string::npos;
 }
 void Complain(const std::string& what, const std::string& error) { // at most one log line every 10 s
     static Clock::time_point next{};
@@ -721,10 +727,10 @@ void Receive(int slot, bool live, std::span<const uint8_t> body) {
             next.tv = message.value("tv", std::string()).substr(0, 64);
             const auto seats = message.value("seats", std::vector<int>());
             for (size_t i = 0; i < 3 && i < seats.size(); ++i) if (seats[i] >= 0 && seats[i] <= 3 && seats[i] != owner) next.seats[i] = seats[i];
-            if (const auto offer = message.find("net"); offer != message.end() && offer->is_array() && offer->size() == 3
-                && (*offer)[0].is_string() && (*offer)[1].is_number_unsigned() && (*offer)[2].is_string()) {
-                next.net = {(*offer)[0].get<std::string>(), (*offer)[2].get<std::string>(), (*offer)[1].get<uint64_t>()};
-                if (!IsHash(next.net.rom) || !IsHash(next.net.core) || !next.net.size || next.net.size > 64ull * 1024 * 1024) next.net = {};
+            if (const auto offer = message.find("net"); offer != message.end() && offer->is_array() && offer->size() == 4
+                && (*offer)[0].is_string() && (*offer)[1].is_number_unsigned() && (*offer)[2].is_string() && (*offer)[3].is_string()) {
+                next.net = {(*offer)[0].get<std::string>(), (*offer)[2].get<std::string>(), (*offer)[1].get<uint64_t>(), (*offer)[3].get<std::string>()};
+                if (!IsHash(next.net.rom) || !IsHash(next.net.core) || !IsCoreFile(next.net.coreFile) || !next.net.size || next.net.size > 64ull * 1024 * 1024) next.net = {};
             }
             if (!next.on) Forget(owner);
             else { streams[owner] = next; TellLua(owner, next); }

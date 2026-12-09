@@ -56,7 +56,7 @@ namespace net {
 bool Installed();                     // any thread: the true netplay mod is there and was loaded
 // What a guest must have to run the owner's game itself: the game file and the core, by SHA-256, and the file's size.
 struct Offer {
-    std::string rom, core; uint64_t size = 0;
+    std::string rom, core; uint64_t size = 0; std::string coreFile;
     bool operator==(const Offer&) const = default;
     explicit operator bool() const { return !rom.empty(); }
 };

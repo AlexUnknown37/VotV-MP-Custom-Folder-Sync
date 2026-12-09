@@ -90,6 +90,7 @@ const netplay_api::Host host{
 netplay_api::Offer Plain(const Offer& offer) {
     netplay_api::Offer plain{};
     strncpy_s(plain.rom, offer.rom.c_str(), _TRUNCATE); strncpy_s(plain.core, offer.core.c_str(), _TRUNCATE); plain.size = offer.size;
+    strncpy_s(plain.coreFile, offer.coreFile.c_str(), _TRUNCATE);
     return plain;
 }
 }
@@ -134,7 +135,8 @@ void Console(const std::string& rom, const std::string& core) { if (Installed())
 Offer Mine() {
     netplay_api::Offer plain{};
     if (!Installed() || !mod.mine(&plain)) return {};
-    return {std::string(plain.rom, strnlen(plain.rom, 64)), std::string(plain.core, strnlen(plain.core, 64)), plain.size};
+    return {std::string(plain.rom, strnlen(plain.rom, 64)), std::string(plain.core, strnlen(plain.core, 64)), plain.size,
+            std::string(plain.coreFile, strnlen(plain.coreFile, 64))};
 }
 void Guest(int slot, bool on) { if (Installed()) mod.guest(slot, on); }
 void Reset() { if (Installed()) mod.reset(); }
