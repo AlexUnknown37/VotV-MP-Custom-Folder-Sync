@@ -12,7 +12,7 @@ With the **VEmu** mod, a console game one player runs is shared with everyone, n
 
 With **VotV True Netplay** also installed, a player who has the same game runs it on their own PC instead and only the button presses travel (no video delay). Players with and without it can share one console.
 
-What the mod does for players, and how to install it: [packaging/standalone/README.md](packaging/standalone/README.md). Changes: [packaging/standalone/CHANGELOG.md](packaging/standalone/CHANGELOG.md).
+What the mod does for players, and how to install it: [packaging/standalone/README.md](packaging/standalone/README.md). Changes: [packaging/standalone/CHANGELOG.md](packaging/standalone/CHANGELOG.md). Test results: [packaging/standalone/TESTING.md](packaging/standalone/TESTING.md). Test results: [packaging/standalone/TESTING.md](packaging/standalone/TESTING.md).
 
 ## Default keys
 
