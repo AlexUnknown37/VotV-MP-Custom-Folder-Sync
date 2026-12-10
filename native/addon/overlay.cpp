@@ -17,13 +17,21 @@ namespace folder_sync::addon {
 // A key is one number: the Windows key code, with Shift, Ctrl and Alt above it (a keys.json of a build without
 // them still reads the same).
 namespace keys {
-std::atomic<int> menu{VK_F8}, seat{VK_F9};
+std::atomic<int> menu{VK_F8}, seat{VK_F9}, pad{0};
 namespace {
 int waiting = 0;     // UI lock: 1 (menu) or 2 (seat) while a Change button waits for the next key
 int ignoreUp = 0;    // UI lock: the key just pressed for Change is still down; letting go of it is not a press
 bool menuDown = false; // UI lock: the menu key went down with its Shift, Ctrl or Alt: letting go opens or closes the menu
 std::string refused; // UI lock: why the last key was not taken
 bool Modifier(int key) { return (key >= VK_SHIFT && key <= VK_MENU) || (key >= VK_LSHIFT && key <= VK_RMENU); }
+std::string Save() { // why keys.json could not be written, or empty
+    try {
+        std::ofstream output(StateDirectory() / "keys.json");
+        output << nlohmann::json{{"menu", menu.load()}, {"seat", seat.load()}, {"pad", pad.load()}, {"names", Name(menu.load()) + ", " + Name(seat.load())}}.dump();
+        if (!output.flush()) throw std::runtime_error("the file cannot be written");
+        return {};
+    } catch (const std::exception& ex) { return ex.what(); }
+}
 // One keyboard key with any of Shift, Ctrl and Alt: no mouse button, no Esc (it cancels), no Windows key, no
 // modifier on its own, and none of the keys that play a console game.
 bool Usable(int combo) {
@@ -45,11 +53,7 @@ bool Pick(int key) {
     else if (key == Key((which == 1 ? seat : menu).load())) refused = "That key is already used for the other one.";
     else {
         (which == 1 ? menu : seat).store(combo);
-        try {
-            std::ofstream output(StateDirectory() / "keys.json");
-            output << nlohmann::json{{"menu", menu.load()}, {"seat", seat.load()}, {"names", Name(menu.load()) + ", " + Name(seat.load())}}.dump();
-            if (!output.flush()) throw std::runtime_error("the file cannot be written");
-        } catch (const std::exception& ex) { refused = std::string("The key works now but could not be saved: ") + ex.what(); }
+        if (const auto error = Save(); !error.empty()) refused = "The key works now but could not be saved: " + error;
     }
     return true;
 }
@@ -79,6 +83,7 @@ void Load() {
         const int first = saved.value("menu", int(VK_F8)), second = saved.value("seat", int(VK_F9));
         if (Usable(first) && Usable(second) && Key(first) != Key(second)) { menu.store(first); seat.store(second); }
         else Log("keys.json names keys that cannot be used; F8 and F9 are used");
+        pad.store(std::clamp(saved.value("pad", 0), -1, 4));
     } catch (const std::exception& ex) { Log(std::string("Cannot read keys.json, F8 and F9 are used: ") + ex.what()); }
 }
 void Draw() {
@@ -95,6 +100,15 @@ void Draw() {
     }
     if (!refused.empty()) ImGui::TextWrapped("%s", refused.c_str());
     ImGui::TextWrapped("The menu key never reaches the game, so pick one the game does not use (it saves with F5 and F6).");
+    static const char* pads[] = {"Any gamepad", "Gamepad 1", "Gamepad 2", "Gamepad 3", "Gamepad 4", "Keyboard only"};
+    int chosen = pad.load() < 0 ? 5 : pad.load();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+    if (ImGui::Combo("Controller when you play along at a console", &chosen, pads, 6)) {
+        pad.store(chosen == 5 ? -1 : chosen);
+        if (const auto error = Save(); !error.empty()) refused = "The controller works now but could not be saved: " + error;
+    }
+    ImGui::TextWrapped("The buttons are those you set in VEmu for that kind of console (VEmu's F9 menu > Controls at your own console, "
+        "or its keymaps folder); without them, the usual keys. Xbox-style gamepads, and any gamepad through Steam Input.");
 }
 }
 namespace {

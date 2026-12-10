@@ -5,6 +5,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(MULTIVOID_DEPS "${CMAKE_CURRENT_SOURCE_DIR}/../../work/Multivoid/src/votv-coop/third_party" CACHE PATH "Pinned third-party source dependencies")
+# Source file names compiled into the DLL (Opus's asserts name theirs) must not carry the builder's folders.
+get_filename_component(TRIM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+get_filename_component(TRIM_DEPS "${MULTIVOID_DEPS}" ABSOLUTE)
+file(TO_NATIVE_PATH "${TRIM_ROOT}" TRIM_ROOT)
+file(TO_NATIVE_PATH "${TRIM_DEPS}" TRIM_DEPS)
+add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${TRIM_DEPS}>" "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${TRIM_ROOT}>")
 add_subdirectory(.. core)
 add_library(addon-minhook STATIC
     ${MULTIVOID_DEPS}/minhook/src/buffer.c ${MULTIVOID_DEPS}/minhook/src/hook.c

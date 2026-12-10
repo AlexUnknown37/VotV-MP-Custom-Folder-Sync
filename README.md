@@ -14,6 +14,41 @@ With **VotV True Netplay** also installed, a player who has the same game runs i
 
 What the mod does for players, and how to install it: [packaging/standalone/README.md](packaging/standalone/README.md). Changes: [packaging/standalone/CHANGELOG.md](packaging/standalone/CHANGELOG.md).
 
+## Default keys
+
+| Key | What it does |
+|---|---|
+| **F8** | Opens this mod's menu. |
+| **F9** | At a TV showing another player's console game: takes a controller (player 2 to 4). F9 again gives it back. |
+
+Both can be changed in F8 > **Keys**, also to combinations such as Ctrl+F8. The choice is kept in `keys.json`. While you hold a controller your character does not walk.
+
+**Playing along at a console.** You play with the controls you set in your own VEmu for that kind of console (VEmu's F9 menu > Controls, saved in VEmu's `keymaps` folder, a game's own layout file too). Rebind them there. F8 > Keys > **Controller when you play along at a console** picks the gamepad: any gamepad, gamepad 1 to 4, or keyboard only. Xbox-type (XInput) gamepads are read; other pads work through Steam Input or a similar program. The keys you gave this mod's menu and seat never reach the game.
+
+When your VEmu has no layout for that console, the mod uses these. Button names are the RetroPad names VEmu shows; the core decides what each does on its console.
+
+| Most consoles | Keyboard | Gamepad |
+|---|---|---|
+| D-pad | Arrow keys | D-pad, also the left stick |
+| B / A / Y / X | Z / X / A / S | bottom / right / left / top face button |
+| L / R | Q / W | left / right shoulder |
+| L2 / R2 | D / C | left / right trigger |
+| Select / Start | Right Shift / Enter | Back / Start |
+| L3 / R3 | none | left / right stick click |
+
+| N64 (VEmu 1.1.1's own layout) | Keyboard | Gamepad |
+|---|---|---|
+| Left stick: the control stick | W A S D | left stick |
+| Right stick: the C buttons | none | right stick |
+| L2: Z | Left Shift | left trigger |
+| R2 | E | right shoulder |
+| B / A / Y / X | Z / K / X / I | bottom / right / left / top face button |
+| L / R | J / L | none |
+| Select / Start | Q / Enter | left shoulder / Start |
+| D-pad | Arrow keys | D-pad |
+
+**The console's owner** plays with VEmu's own controls. VEmu resets its game on F8 while its controller is active; this mod keeps F8 from VEmu, so to have that reset back, give `Frontend_Reset` another key in VEmu's `keymaps\_global.ini`. F9 is also VEmu's menu key: at a TV where you may take a controller, and while you hold one, F9 reaches only this mod.
+
 ## Layout
 
 - `native/addon`: the mod's DLL (`main.dll`). Hooks, the F8 menu, the network side, console video and sound.

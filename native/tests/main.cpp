@@ -1,6 +1,7 @@
 #include "folder_sync/runtime.h"
 #include "folder_sync/addon_wire.h"
 #include "folder_sync/build_wire.h"
+#include "folder_sync/keymap.h"
 #include <iostream>
 #include <fstream>
 #include <thread>
@@ -32,6 +33,29 @@ int main() {
         int passed = 0;
         auto check = [&](bool ok, const char* name) { if (!ok) throw std::runtime_error(name); ++passed; std::cout << "PASS " << name << std::endl; };
         const std::string zeroHash(64, '0');
+        { // a guest's controls from VEmu's keymap files
+            namespace km = folder_sync::keymap;
+            std::map<std::string, std::string> lines;
+            km::Lines("\xEF\xBB\xBFW = Stick_L_Y:-1.0\n# n64 controls\n[n64]\nLeftShift = L2\nZ = B, P2:A\nGamepad_LeftY = Stick_L_Y\nMouseX = Stick_R_X\n"
+                      "[player2]\nGamepad_FaceButton_Bottom = Start\n[player1]\nX = A\n", lines);
+            km::Lines("Z = Start\n", lines); // a per-game file replaces only the keys it names
+            const auto layout = km::Build(lines);
+            const auto find = [&](km::From from, int code) { for (const auto& b : layout.binds) if (b.from == from && b.code == code) return b; return km::Bind{km::From::Key, -1}; };
+            check(find(km::From::Key, 'W').stick == 1 && find(km::From::Key, 'W').scale == -1.0f, "keymap: a key pushes a stick by its scale");
+            check(find(km::From::Key, VK_LSHIFT).button == 12 && find(km::From::Key, 'Z').button == 3, "keymap: buttons by name, a per-game line replaces the system's");
+            check(layout.binds.size() == 5 && find(km::From::Button, XINPUT_GAMEPAD_A).code == -1 && find(km::From::Key, 'X').button == 8,
+                "keymap: other players' lines, P2: actions and unknown keys are left out; [player1] and a file's UTF-8 mark are fine");
+            check(find(km::From::Axis, 1).stick == 1 && layout.stickBound, "keymap: a bound left stick is a stick, not the D-pad");
+            std::map<std::string, std::string> snes;
+            km::Lines(km::Defaults("snes"), snes);
+            const auto plain = km::Build(snes);
+            check(!plain.stickBound && plain.binds.size() == 30, "keymap: the usual layout leaves the left stick to the D-pad");
+            check(km::SystemOf(L"C:\\x\\VEmu\\roms\\n64\\Super Mario 64 (USA).n64") == "n64" && km::SystemOf(L"D:\\games\\Mario.Z64") == "n64"
+                && km::SystemOf(L"D:\\x\\roms\\con\\a.sfc") == "snes" && km::SystemOf(L"D:\\x\\game") == "" && km::SystemOf(L"Mario.z64") == "n64"
+                && km::SystemOf(L"D:\\x\\roms\\n64\\USA\\Mario.zip") == "n64" && km::SystemOf(L"D:\\games\\Mario.zip") == "", "keymap: a ROM's system from its roms folder, else its extension");
+            check(km::SafeGame("Super Mario 64 (USA)") && !km::SafeGame("..\\x") && !km::SafeGame("a/b") && km::SafeSystem("n64")
+                && !km::SafeSystem("con") && !km::SafeSystem("com1") && !km::SafeSystem("N64"), "keymap: names from another player only pick a safe file");
+        }
         using namespace folder_sync::addon_wire;
         auto hello = Encode(Kind::Hello, 123, 0);
         check(Decode(hello).has_value() && Decode(hello)->kind == Kind::Hello, "addon handshake envelope is independent of Multivoid framing");

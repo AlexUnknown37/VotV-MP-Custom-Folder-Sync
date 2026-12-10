@@ -7,6 +7,7 @@
 // A client only talks to the host, so the host passes messages on between clients and stamps who sent them.
 #include "addon.h"
 #include "media.h"
+#include "folder_sync/keymap.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <xinput.h>
@@ -17,6 +18,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <fstream>
 #include <mutex>
 #include <thread>
 
@@ -42,10 +44,13 @@ constexpr size_t maxVideoSlice = 2048;
 // VotV 0.9.0n. The texture lookups below read this build's memory layout; any other build gets no picture.
 constexpr char votvBuild[] = "ad478218ec5513cc4c1682937db3214cbf2694d1dcd0583eb423447c049dd3ae";
 
-struct Stream { bool on = false, join = false; std::string tv; int seats[3]{-1, -1, -1}; net::Offer net; }; // seats: the slot playing port 1..3
+struct Stream {
+    bool on = false, join = false; std::string tv; int seats[3]{-1, -1, -1}; net::Offer net; // seats: the slot playing port 1..3
+    std::string system, game; // the kind of console (VEmu's name: "n64", "snes"...) and the game's file name without its extension
+};
 struct Picture { std::vector<uint8_t> bgra; int w = 0, h = 0; };
 struct Out { std::vector<uint8_t> body; bool reliable; };
-struct Pad { uint16_t mask = 0; Clock::time_point at{}; };
+struct Pad { uint16_t mask = 0; Clock::time_point at{}; int16_t axes[4]{}; bool Held() const { return mask || axes[0] || axes[1] || axes[2] || axes[3]; } };
 
 std::mutex m;
 std::condition_variable wake;
@@ -75,6 +80,7 @@ Pad pads[3];                         // my console's ports 1..3 as the guests la
 uint8_t* inputBlock = nullptr;       // VEmu's input block: u64 change counter, then one u32 mask per port
 int sentKbit = 0, sentPictures = 0, gotPictures = 0;
 int labMask = -1;                    // lab tests: buttons to send instead of the keyboard's, or -1
+int16_t labSticks[4]{};              // ... and sticks with them
 std::atomic<int> layout{0};          // 1: the build the texture lookups were made for, -1: another one
 std::atomic<bool> busy{false};
 std::atomic<bool> behind{false};     // the connection to someone watching my game is behind: make no new picture
@@ -106,6 +112,8 @@ int PortOf(const Stream& stream, int slot) { // 1..3, or 0 when that player has 
 std::string Con(int owner, const Stream& s) {
     json con{{"op", "con"}, {"owner", owner}, {"on", s.on}, {"join", s.join}, {"tv", s.tv}, {"seats", {s.seats[0], s.seats[1], s.seats[2]}}};
     if (s.net) con["net"] = {s.net.rom, s.net.size, s.net.core, s.net.coreFile};
+    if (!s.system.empty()) con["sys"] = s.system;
+    if (!s.game.empty()) con["game"] = s.game;
     return con.dump(-1, ' ', false, json::error_handler_t::replace); // tv comes from another player
 }
 bool SendText(int slot, const std::string& text) {
@@ -119,16 +127,20 @@ bool SendText(int slot, const std::string& text) {
 void TellLua(int owner, const Stream& s) {
     build::ToLua(json{{"t", "emuCon"}, {"owner", owner}, {"on", s.on}, {"tv", s.tv}}.dump(-1, ' ', false, json::error_handler_t::replace));
 }
-void WriteMask(int port, uint16_t mask) { // lock held
+// VEmu's input block (0.9.9 and 1.1.1): u64 change counter, u32 buttons per port at +0x08, then i16 stick axes at
+// +0x18 + 2 * (4 * port + 2 * stick + axis), which its emulator hands the core as libretro's analog sticks.
+void WriteMask(int port, const Pad& pad = {}) { // lock held
     if (!inputBlock) return;
-    *reinterpret_cast<volatile uint32_t*>(inputBlock + 8 + 4 * port) = mask;
+    *reinterpret_cast<volatile uint32_t*>(inputBlock + 8 + 4 * port) = pad.mask;
+    for (int axis = 0; axis < 4; ++axis) *reinterpret_cast<volatile int16_t*>(inputBlock + 0x18 + 2 * (4 * port + axis)) = pad.axes[axis];
     InterlockedIncrement64(reinterpret_cast<volatile LONG64*>(inputBlock));
 }
-void Press(int from, uint16_t mask) { // lock held: buttons from the player in this slot
+void Press(int from, uint16_t mask, const int16_t (&axes)[4]) { // lock held: buttons and sticks from the player in this slot
     const int port = PortOf(mine, from);
     if (!port) return;
-    pads[port - 1] = {static_cast<uint16_t>(mask & 0x0FFF), Clock::now()};
-    WriteMask(port, pads[port - 1].mask);
+    pads[port - 1] = {mask, Clock::now()};
+    std::copy(axes, axes + 4, pads[port - 1].axes);
+    WriteMask(port, pads[port - 1]);
 }
 void Seat(int from, bool want) { // lock held: a player asks for, or gives up, a seat at my console
     if (from < 0 || from > 3 || from == self) return;
@@ -214,7 +226,7 @@ struct Blocks {
     Clock::time_point moved{}, tried{};
     void Close() {
         std::lock_guard lock(m);
-        if (inputBlock) { for (int port = 1; port <= 3; ++port) WriteMask(port, 0); UnmapViewOfFile(inputBlock); inputBlock = nullptr; }
+        if (inputBlock) { for (int port = 1; port <= 3; ++port) WriteMask(port); UnmapViewOfFile(inputBlock); inputBlock = nullptr; }
         if (audio) { UnmapViewOfFile(audio); audio = nullptr; }
         capacity = at = 0;
     }
@@ -240,7 +252,7 @@ struct Blocks {
             if (handle) { newest = n; CloseHandle(handle); }
         }
         if (!newest) return;
-        auto* input = Map(base + std::to_wstring(newest) + L"_input", FILE_MAP_READ | FILE_MAP_WRITE, 8 + 4 * 4);
+        auto* input = Map(base + std::to_wstring(newest) + L"_input", FILE_MAP_READ | FILE_MAP_WRITE, 0x18 + 2 * 4 * 4); // up to the 4th port's sticks
         auto* sound = Map(base + std::to_wstring(newest) + L"_audio", FILE_MAP_READ, 0xC0);
         if (sound) {
             MEMORY_BASIC_INFORMATION info{}; VirtualQuery(sound, &info, sizeof(info));
@@ -269,26 +281,80 @@ struct Blocks {
 };
 
 // ---------------------------------------------------------------- worker: this player's buttons
-const struct { int key; int bit; } padKeys[] = {
-    {'Z', 0}, {'A', 1}, {VK_RSHIFT, 2}, {VK_RETURN, 3}, {VK_UP, 4}, {VK_DOWN, 5}, {VK_LEFT, 6}, {VK_RIGHT, 7},
-    {'X', 8}, {'S', 9}, {'Q', 10}, {'W', 11}};
-uint16_t ReadButtons() {
-    uint16_t mask = 0;
-    for (const auto& k : padKeys) if (GetAsyncKeyState(k.key) & 0x8000) mask |= static_cast<uint16_t>(1 << k.bit);
-    static Clock::time_point retry{};
-    XINPUT_STATE state{};
-    if (Clock::now() >= retry) { // asking for a controller that is not there is slow, so only every 2 s
-        if (XInputGetState(0, &state) != ERROR_SUCCESS) { retry = Clock::now() + std::chrono::seconds(2); return mask; }
-        static const struct { int button; int bit; } buttons[] = { // by position on the pad
-            {XINPUT_GAMEPAD_A, 0}, {XINPUT_GAMEPAD_X, 1}, {XINPUT_GAMEPAD_BACK, 2}, {XINPUT_GAMEPAD_START, 3},
-            {XINPUT_GAMEPAD_DPAD_UP, 4}, {XINPUT_GAMEPAD_DPAD_DOWN, 5}, {XINPUT_GAMEPAD_DPAD_LEFT, 6}, {XINPUT_GAMEPAD_DPAD_RIGHT, 7},
-            {XINPUT_GAMEPAD_B, 8}, {XINPUT_GAMEPAD_Y, 9}, {XINPUT_GAMEPAD_LEFT_SHOULDER, 10}, {XINPUT_GAMEPAD_RIGHT_SHOULDER, 11}};
-        for (const auto& b : buttons) if (state.Gamepad.wButtons & b.button) mask |= static_cast<uint16_t>(1 << b.bit);
-        if (state.Gamepad.sThumbLY > 16000) mask |= 1 << 4;
-        if (state.Gamepad.sThumbLY < -16000) mask |= 1 << 5;
-        if (state.Gamepad.sThumbLX < -16000) mask |= 1 << 6;
-        if (state.Gamepad.sThumbLX > 16000) mask |= 1 << 7;
+// libretro's buttons (bit = its id: B Y Select Start Up Down Left Right A X L R L2 R2 L3 R3) and the analog sticks
+// (left x, left y, right x, right y; y down is positive, as in libretro), from the layout this player set in VEmu for
+// that kind of console (keymap.h). The N64 needs both: Z is L2, the control stick the left stick.
+keymap::Layout controls;            // worker only
+std::string controlsFor = "\n";     // worker only: the "<system>|<game>" it was read for (none yet)
+std::string controlsFrom;           // lock m: where the layout came from, for the menu
+int padInUse = -1;                  // lock m: the XInput slot read last (0..3), or -1
+void LoadControls(const std::string& system, const std::string& game) { // worker
+    const fs::path folder = Path(Service().Snapshot().settings.emulation) / "keymaps";
+    std::map<std::string, std::string> lines;
+    const auto read = [&](const std::string& name) {
+        std::error_code failed;
+        if (system.empty() || !fs::is_regular_file(folder / Path(name), failed)) return false;
+        std::ifstream input(folder / Path(name), std::ios::binary);
+        if (!input) return false;
+        keymap::Lines(std::string(std::istreambuf_iterator<char>(input), {}), lines);
+        return true;
+    };
+    const bool own = read(system + ".ini") && !lines.empty();
+    if (!own) { lines.clear(); keymap::Lines(keymap::Defaults(system), lines); }
+    std::string from = own ? "VEmu's " + system + ".ini" : "the usual keys (VEmu has no layout for " + (system.empty() ? std::string("this console") : system) + " here)";
+    if (!game.empty() && read(system + "." + game + ".ini")) from += ", with " + system + "." + game + ".ini";
+    controls = keymap::Build(lines);
+    Log("emu: my controls at this console: " + from + " (" + std::to_string(controls.binds.size()) + " bindings)");
+    std::lock_guard lock(m);
+    controlsFrom = from;
+}
+float Thumb(const XINPUT_STATE& state, int axis) { // -1..1 past a 20 % dead zone (VEmu's default), y up as XInput gives it
+    const SHORT raw[4] = {state.Gamepad.sThumbLX, state.Gamepad.sThumbLY, state.Gamepad.sThumbRX, state.Gamepad.sThumbRY};
+    const float value = std::max<int>(raw[axis], -0x7fff) / 32767.0f;
+    return std::abs(value) < 0.2f ? 0.0f : (value - std::copysign(0.2f, value)) / 0.8f;
+}
+bool ReadPad(XINPUT_STATE& state) { // worker: the chosen gamepad (keys::pad)
+    static Clock::time_point look{};
+    static int slot = -1;
+    const int choice = keys::pad.load();
+    if (slot >= 0 && choice >= 0 && (choice == 0 || choice == slot + 1) && XInputGetState(slot, &state) == ERROR_SUCCESS) return true;
+    slot = -1;
+    if (choice >= 0 && Clock::now() >= look) { // asking for a controller that is not there is slow, so only every 2 s
+        look = Clock::now() + std::chrono::seconds(2);
+        for (int i = choice ? choice - 1 : 0; i < (choice ? choice : 4) && slot < 0; ++i) if (XInputGetState(i, &state) == ERROR_SUCCESS) slot = i;
     }
+    std::lock_guard lock(m);
+    padInUse = slot;
+    return slot >= 0;
+}
+uint16_t ReadButtons(int16_t axes[4]) {
+    using keymap::From;
+    uint16_t mask = 0;
+    float sticks[4]{};
+    XINPUT_STATE state{};
+    const bool pad = ReadPad(state);
+    const int menuVk = keys::Key(keys::menu.load()), seatVk = keys::Key(keys::seat.load());
+    for (const auto& bind : controls.binds) {
+        float value = 0;
+        switch (bind.from) {
+        case From::Key: if (bind.code == menuVk || bind.code == seatVk) continue; value = GetAsyncKeyState(bind.code) & 0x8000 ? 1.0f : 0.0f; break;
+        case From::Button: value = pad && (state.Gamepad.wButtons & bind.code) ? 1.0f : 0.0f; break;
+        case From::LeftTrigger: value = pad ? state.Gamepad.bLeftTrigger / 255.0f : 0; break;
+        case From::RightTrigger: value = pad ? state.Gamepad.bRightTrigger / 255.0f : 0; break;
+        case From::Axis: value = pad ? Thumb(state, bind.code) : 0; break;
+        case From::AxisDir: value = pad ? std::max(0.0f, Thumb(state, bind.code) * static_cast<float>(bind.sign)) : 0; break;
+        }
+        const bool trigger = bind.from == From::LeftTrigger || bind.from == From::RightTrigger;
+        if (bind.button >= 0) { if (value > (trigger ? XINPUT_GAMEPAD_TRIGGER_THRESHOLD / 255.0f : 0.5f)) mask |= static_cast<uint16_t>(1 << bind.button); }
+        else if (bind.stick >= 0) sticks[bind.stick] += (bind.from == From::Axis && bind.code % 2 ? -value : value) * bind.scale; // a pad's y up is libretro's y down
+    }
+    if (pad && !controls.stickBound) { // a layout without the left stick (SNES and the like): it works the D-pad
+        if (Thumb(state, 1) > 0.5f) mask |= 1 << 4;
+        if (Thumb(state, 1) < -0.5f) mask |= 1 << 5;
+        if (Thumb(state, 0) < -0.5f) mask |= 1 << 6;
+        if (Thumb(state, 0) > 0.5f) mask |= 1 << 7;
+    }
+    for (int axis = 0; axis < 4; ++axis) axes[axis] = static_cast<int16_t>(std::clamp(sticks[axis], -1.0f, 1.0f) * 0x7fff);
     return mask;
 }
 bool GameInFront() {
@@ -391,27 +457,30 @@ void Work() {
     bool pictured = false; // this decoder has shown a picture
     int bytes = 0, pictures = 0, received = 0, heard = 0, seconds = 0;
     uint16_t videoNumber = 0, soundNumber = 0, next = 0, soundNext = 0, lastMask = 0;
+    int16_t lastAxes[4]{};
     bool forceKey = false, waitKey = true, soundStarted = false, f9 = false;
     float playing = -1;
     std::vector<uint8_t> decoded, videoPart;
     for (;;) {
         Picture frame; bool got = false, sending = false, key = false, stale = false, joinable = false, seated = false;
-        int watching = -1, slot = -1, port = 0, lab = -1; float loud = 0;
+        int watching = -1, slot = -1, port = 0, lab = -1; float loud = 0; int16_t labAxes[4]{};
+        std::string system, game; // of the console watched
         std::deque<std::vector<uint8_t>> packets;
         {
             std::unique_lock lock(m);
             wake.wait_for(lock, milliseconds(4), [] { return hasCaptured || !in.empty(); });
-            sending = need && mine.on; slot = self; watching = subscribed; loud = volume; lab = labMask;
+            sending = need && mine.on; slot = self; watching = subscribed; loud = volume; lab = labMask; std::copy(std::begin(labSticks), std::end(labSticks), labAxes);
             if (hasCaptured) { frame.bgra.swap(captured.bgra); frame.w = captured.w; frame.h = captured.h; hasCaptured = false; got = true; }
             for (int seat : mine.seats) seated |= seat >= 0 && mine.on; // a guest plays: its buttons need VEmu's input block
             if (sending || seated) { stale = blocksStale; blocksStale = false; }
             if (sending && got) { key = wantKey; wantKey = false; } // only with a picture to encode, or the request is lost
             packets.swap(in);
-            if (watching >= 0) { port = PortOf(streams[watching], slot); joinable = streams[watching].join; }
+            if (watching >= 0) { port = PortOf(streams[watching], slot); joinable = streams[watching].join; system = streams[watching].system; game = streams[watching].game; }
             for (int i = 0; i < 3; ++i) { // a guest left, or its buttons stopped coming: let go of everything
-                if (pads[i].mask && (mine.seats[i] < 0 || Clock::now() - pads[i].at > milliseconds(500))) { pads[i].mask = 0; WriteMask(i + 1, 0); }
+                if (pads[i].Held() && (mine.seats[i] < 0 || Clock::now() - pads[i].at > milliseconds(500))) { pads[i] = {}; WriteMask(i + 1); }
                 // ... and of a button the owner's own gamepad left down on a free port: VEmu cannot do it itself now (GuestPorts)
-                else if (seated && mine.seats[i] < 0 && inputBlock && *reinterpret_cast<volatile uint32_t*>(inputBlock + 8 + 4 * (i + 1))) WriteMask(i + 1, 0);
+                else if (seated && mine.seats[i] < 0 && inputBlock && (*reinterpret_cast<volatile uint32_t*>(inputBlock + 8 + 4 * (i + 1))
+                    || *reinterpret_cast<volatile uint64_t*>(inputBlock + 0x18 + 8 * (i + 1)))) WriteMask(i + 1); // its 4 sticks in one read
             }
         }
         GuestPorts(seated);
@@ -577,10 +646,18 @@ void Work() {
             if (down && !f9 && (port || joinable)) { std::lock_guard lock(m); seatAsk = port ? -1 : 1; }
             f9 = down;
             if (port) {
-                const uint16_t mask = lab >= 0 ? static_cast<uint16_t>(lab) : front ? ReadButtons() : 0;
-                if (mask != lastMask || now - lastButtons >= milliseconds(50)) {
-                    lastMask = mask; lastButtons = now;
-                    Push({Buttons, static_cast<uint8_t>(watching), 0, 0, static_cast<uint8_t>(mask), static_cast<uint8_t>(mask >> 8)}, false);
+                // read again with each seat taken (the player may have changed it in VEmu since) and when the game changes
+                if (!toldPort || system + "|" + game != controlsFor) { controlsFor = system + "|" + game; LoadControls(system, game); }
+                int16_t axes[4]{};
+                const uint16_t mask = lab >= 0 ? static_cast<uint16_t>(lab) : front ? ReadButtons(axes) : 0;
+                if (lab >= 0) std::copy(std::begin(labAxes), std::end(labAxes), axes);
+                bool moved = false; // in the steps true netplay keeps (1/256), and at most every 16 ms
+                for (int axis = 0; axis < 4; ++axis) moved |= axes[axis] >> 8 != lastAxes[axis] >> 8;
+                if (mask != lastMask || (moved && now - lastButtons >= milliseconds(16)) || now - lastButtons >= milliseconds(50)) {
+                    lastMask = mask; lastButtons = now; std::copy(axes, axes + 4, lastAxes);
+                    std::vector<uint8_t> packet{Buttons, static_cast<uint8_t>(watching), 0, 0, static_cast<uint8_t>(mask), static_cast<uint8_t>(mask >> 8)};
+                    for (const int16_t axis : axes) { packet.push_back(static_cast<uint8_t>(axis)); packet.push_back(static_cast<uint8_t>(axis >> 8)); }
+                    Push(std::move(packet), false); // the sticks after the buttons: a build from before them reads the buttons only
                 }
             }
         }
@@ -632,6 +709,11 @@ bool FromLua(const std::string& line) {
             std::lock_guard lock(m);
             mine.on = !message.value("k", std::string()).empty();
             mine.tv = message.value("tv", std::string()).substr(0, 64);
+            // what a guest needs to pick its controls for this console (see keymap.h)
+            const fs::path romPath = Path(rom);
+            mine.system = rom.empty() ? std::string() : keymap::SystemOf(romPath.wstring());
+            mine.game = Utf8(romPath.stem());
+            if (!keymap::SafeGame(mine.game)) mine.game.clear();
             myTex = message.value("tex", uintptr_t(0));
             if (!mine.on) for (int& seat : mine.seats) seat = -1;
             announce = blocksStale = true;
@@ -649,6 +731,10 @@ bool FromLua(const std::string& line) {
         } else if (type == "emuPress") { // lab tests: hold these buttons (the test game's window is never in front)
             std::lock_guard lock(m);
             labMask = message.value("mask", -1);
+            const json stick = message.value("stick", json::array()); // optional: left x, left y, right x, right y
+            for (int axis = 0; axis < 4; ++axis)
+                labSticks[axis] = static_cast<int16_t>(stick.is_array() && axis < static_cast<int>(stick.size()) && stick[axis].is_number_integer()
+                    ? std::clamp(stick[axis].get<int>(), -0x7fff, 0x7fff) : 0);
         } else if (type == "emuNetOwner") { // lab tests: the "true netplay" box of my console
             net::ownerWanted.store(message.value("on", false));
         } else if (type == "emuNetUse") { // lab tests: the "play on my own emulator" box
@@ -692,10 +778,12 @@ void Receive(int slot, bool live, std::span<const uint8_t> body) {
             const uint8_t type = packet[0];
             const uint16_t mask = static_cast<uint16_t>(packet[4] | packet[5] << 8);
             if (type == Buttons) {
-                if (!host) { Press(packet[2], mask); return; }
+                int16_t axes[4]{}; // sticks follow the buttons; a guest on an older build sends none
+                if (packet.size() >= 14) for (int axis = 0; axis < 4; ++axis) axes[axis] = static_cast<int16_t>(packet[6 + 2 * axis] | packet[7 + 2 * axis] << 8);
+                if (!host) { Press(packet[2], mask, axes); return; }
                 packet[2] = static_cast<uint8_t>(slot);
                 const int owner = packet[1];
-                if (owner == 0) { Press(slot, mask); return; }
+                if (owner == 0) { Press(slot, mask, axes); return; }
                 lock.unlock();
                 if (owner != slot) EmuSend(owner, true, packet, false);
                 return;
@@ -725,6 +813,8 @@ void Receive(int slot, bool live, std::span<const uint8_t> body) {
             Stream next;
             next.on = message.value("on", false); next.join = message.value("join", false);
             next.tv = message.value("tv", std::string()).substr(0, 64);
+            if (const auto it = message.find("sys"); it != message.end() && it->is_string() && keymap::SafeSystem(it->get<std::string>())) next.system = it->get<std::string>();
+            if (const auto it = message.find("game"); it != message.end() && it->is_string() && keymap::SafeGame(it->get<std::string>())) next.game = it->get<std::string>();
             const auto seats = message.value("seats", std::vector<int>());
             for (size_t i = 0; i < 3 && i < seats.size(); ++i) if (seats[i] >= 0 && seats[i] <= 3 && seats[i] != owner) next.seats[i] = seats[i];
             if (const auto offer = message.find("net"); offer != message.end() && offer->is_array() && offer->size() == 4
@@ -994,8 +1084,12 @@ void Menu() {
             } else if (streams[i].join) {
                 if (ImGui::Button(("Join as a player (" + keys::Name(keys::seat.load()) + ")###seat").c_str())) seatAsk = 1;
             } else ImGui::TextUnformatted("Its owner has not opened it for other players.");
-            if (port || streams[i].join)
-                ImGui::TextWrapped("Keys: arrows, Z X A S = B A Y X, Q W = L R, Enter = Start, Right Shift = Select. A controller works too.");
+            if (port && !controlsFrom.empty())
+                ImGui::TextWrapped("Your controls: %s; %s. Change them in the Keys part of this menu (gamepad) and in VEmu (buttons).", controlsFrom.c_str(),
+                    keys::pad.load() < 0 ? "keyboard only" : padInUse >= 0 ? ("gamepad " + std::to_string(padInUse + 1)).c_str() : "no gamepad found, keyboard");
+            else if (streams[i].join)
+                ImGui::TextWrapped("You play with the controls you set in VEmu for %s (else the usual keys: arrows, Z X A S, Q W, Enter, Right Shift); a gamepad works too.",
+                    streams[i].system.empty() ? "this console" : streams[i].system.c_str());
             if (streams[i].net && !net::Installed()) ImGui::TextDisabled("Its owner offers true netplay; with the VotV True Netplay mod your PC would run the game itself.");
             else if (streams[i].net) {
                 bool local = net::useLocal.load();
@@ -1007,9 +1101,17 @@ void Menu() {
     }
 }
 
-bool PadKey(int key) {
-    for (const auto& k : padKeys) if (k.key == key) return true;
-    return false;
+bool PadKey(int key) { // a key of the built-in layouts (a player's own VEmu layout skips the mod's keys instead, ReadButtons)
+    static const auto used = [] {
+        std::vector<int> found;
+        for (const char* system : {"n64", ""}) {
+            std::map<std::string, std::string> lines;
+            keymap::Lines(keymap::Defaults(system), lines);
+            for (const auto& bind : keymap::Build(lines).binds) if (bind.from == keymap::From::Key) found.push_back(bind.code);
+        }
+        return found;
+    }();
+    return std::find(used.begin(), used.end(), key) != used.end();
 }
 
 std::string Notice() {

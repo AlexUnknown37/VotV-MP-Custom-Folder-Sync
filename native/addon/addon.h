@@ -26,6 +26,7 @@ std::string Notice(); // one line to show while the menu is closed, or empty
 namespace keys {
 constexpr int Shift = 1 << 8, Ctrl = 2 << 8, Alt = 4 << 8;
 extern std::atomic<int> menu, seat; // opens the menu; takes or leaves a seat at a watched console game
+extern std::atomic<int> pad;        // the gamepad played with at a console: 0 any, 1 to 4 that one, -1 none (keyboard only)
 inline int Key(int combo) { return combo & 0xFF; }
 bool Held(int combo, bool now);     // its Shift, Ctrl and Alt are held: now (any thread), or at the window message being handled
 std::string Name(int combo);        // "F8", "Ctrl+Shift+M", ...
