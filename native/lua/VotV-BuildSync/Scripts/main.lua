@@ -3,7 +3,7 @@
 -- state folder; the DLL carries them over the Multivoid connection and the host validates clients.
 -- Host-authoritative: the host's walls win. A client only proposes new frames and brick/health changes.
 
-local VERSION = "0.5.0-test.2"
+local VERSION = "0.5.0-test.3"
 -- Index order is the wire contract with build_wire.h. 4+ is decor (posters stuck on walls, rugs laid on
 -- floors): save actors Multivoid does not sync, which a client may place and take down.
 local CLASSES = { [0] = "customWall_unfinished_C", "customWall_C", "customWall_wetConcrete_C", "customWall_rad_C", "poster_c", "rug_c" }
@@ -407,9 +407,39 @@ local VID_NAME, VID_LINK = "name_2_AFBEF17B412C528C122223A2DE2E4BF0", "link_4_B6
 local CUSTOM_RULE = "customContent_31_E7C855C54B7BC2F0865B778CB31D8ED4"
 local MENU_PLAY = "BndEvt__umg_onlineRadio_Button_play_K2Node_ComponentBoundEvent_0_OnButtonClickedEvent__DelegateSignature"
 local MEDIA_TOL, MEDIA_COOLDOWN, MEDIA_RESEND, MEDIA_STALE = 3.0, 10.0, 3.0, 15.0 -- seconds; media time moves in ~1 s steps
-local media = { sent = {}, latest = {}, dev = {}, intents = {}, pos = {}, offset = nil, off = false }
+local media = { sent = {}, latest = {}, dev = {}, intents = {}, pos = {}, opened = {}, offset = nil, off = false }
 
 local function realTime() return statics():GetRealTimeSeconds(pawn()) end
+
+local function hasTag(actor, want)
+    local found = false
+    pcall(function()
+        actor.Tags:ForEach(function(_, e)
+            if not found and e:get():ToString() == want then found = true end
+        end)
+    end)
+    return found
+end
+
+local function setTag(actor, want, on)
+    local ok, changed = pcall(function()
+        local list, present = {}, false
+        actor.Tags:ForEach(function(_, e)
+            local name = e:get():ToString()
+            if name == want then
+                present = true
+                if on then list[#list + 1] = FName(name) end
+            else
+                list[#list + 1] = FName(name)
+            end
+        end)
+        if on == present then return false end
+        if on then list[#list + 1] = FName(want) end
+        actor.Tags = list
+        return true
+    end)
+    return ok and changed
+end
 
 -- Custom media and flag pictures do nothing unless the save's Custom Content rule is on. A client keeps its own
 -- rule while in the host's world (where the host's rule applies), so the rule is lifted for one synchronous call.
@@ -452,6 +482,69 @@ local function mediaId(url)
     return url, true
 end
 
+local function entryId(entry)
+    local link = entry[VID_LINK]:ToString()
+    if link == "" then return nil end
+    if link:find("^https?://") or link:find("^rtmps?://") then return link, true end
+    local name = entry[VID_NAME]:ToString()
+    if name ~= "" then return name, false end
+    return link:match("([^/\\]+)$") or link, false
+end
+
+-- SmartTV+ plays files in smarttv_host.exe so GetUrl() stays "". When openLink recorded a vanilla entry on that
+-- channel, use it while the TV is tagged SmartTV.Viewer (or for a few seconds right after openLink before tagging).
+local function tvMediaId(tv, m)
+    local id, isUrl = mediaId(m:GetUrl():ToString())
+    if id then return id, isUrl end
+    local ch = tv and tv.channel
+    local rec = type(ch) == "number" and ch >= 0 and media.opened["c" .. ch]
+    if rec and (hasTag(tv, "SmartTV.Viewer") or realTime() - rec.at < 4) then return rec.id, rec.isUrl end
+end
+
+local function watchTvMedia()
+    local cls = StaticFindObject("/Game/objects/prop_tv2.prop_tv2_C")
+    if cls and cls:IsValid() then
+        local at = cls:GetAddress()
+        if media.tvHooked ~= at then
+            media.tvHooked = at
+            media.opened = {}
+            local ok, err = pcall(RegisterHook, "/Game/objects/prop_tv2.prop_tv2_C:openLink", function(self, data)
+                pcall(function()
+                    local tv = self:get()
+                    local ch = tv and tv:IsValid() and tv.channel
+                    if type(ch) ~= "number" or ch < 0 then return end
+                    local id, isUrl = entryId(data:get())
+                    if id and id ~= "" then media.opened["c" .. ch] = { id = id, isUrl = isUrl or false, at = realTime() } end
+                end)
+            end)
+            if not ok then log("media: cannot watch TV openLink: " .. tostring(err)) end
+        end
+    end
+    local stv = StaticFindObject("/Game/Mods/SmartTVPlus/ModActor.ModActor_C")
+    if stv and stv:IsValid() then
+        local at = stv:GetAddress()
+        if media.stvHooked ~= at then
+            media.stvHooked = at
+            -- A stream started from SmartTV+'s own panel replaces any vanilla openLink entry on that channel.
+            local function clearChannel(maybeTv)
+                pcall(function()
+                    local tv = maybeTv and maybeTv:get()
+                    if not (tv and tv:IsValid() and type(tv.channel) == "number") then
+                        local gm = FindFirstOf("mainGamemode_C")
+                        tv = gm and gm:IsValid() and gm.offlineTv:IsValid() and gm.offlineTv.radio
+                    end
+                    if tv and tv:IsValid() and type(tv.channel) == "number" and tv.channel >= 0 then
+                        media.opened["c" .. tv.channel] = nil
+                    end
+                end)
+            end
+            pcall(RegisterHook, "/Game/Mods/SmartTVPlus/ModActor.ModActor_C:STV_Request", function(_, tv) clearChannel(tv) end)
+            pcall(RegisterHook, "/Game/Mods/SmartTVPlus/stv_lib.stv_lib_C:STV_Submit", function(_, tv) clearChannel(tv) end)
+            pcall(RegisterHook, "/Game/Mods/SmartTVPlus/stv_lib.stv_lib_C:STV_LibRow", function(_, tv) clearChannel(tv) end)
+        end
+    end
+end
+
 local function findEntry(list, id, isUrl)
     local found
     list:ForEach(function(_, x)
@@ -491,11 +584,21 @@ local function tvPosition(gm, tv, fresh)
         if last.stuck then return last.f, last.dur, true end
         return math.min(1, last.f + (now - last.t) / last.dur), last.dur
     end
+    local function clockSecs(s)
+        local a, b, c = s:match("(%d+):(%d+):(%d+)")
+        if a then return tonumber(a) * 3600 + tonumber(b) * 60 + tonumber(c) end
+        a, b = s:match("(%d+):(%d+)")
+        if a then return tonumber(a) * 60 + tonumber(b) end
+    end
     local function shown(w)
         local f = w.Slider_playback:GetValue()
-        local h, mi, s = w.txt_playback:GetText():ToString():match("(%d+):(%d+):(%d+)")
-        local secs = h and (tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(s))
-        return f, (f > 0.01 and secs and secs >= 10) and secs / f or nil, secs -- duration estimate, good to ~10%
+        local txt = w.txt_playback:GetText():ToString()
+        if txt:find("LIVE") then return nil end
+        local head, tail = txt:match("^(.-)/(.*)$")
+        local secs = clockSecs(head or txt)
+        local dur = tail and clockSecs(tail)
+        if not (dur and dur >= 1) then dur = (f > 0.01 and secs and secs >= 10) and secs / f or nil end -- duration estimate, good to ~10%
+        return f, dur, secs
     end
     local w, f, dur, secs = gm.offlineTv
     if w:IsValid() and w:GetVisibility() ~= 1 then
@@ -532,9 +635,11 @@ local function localMedia(gm, withPosition)
             local d = "c" .. ch
             local st = states[d]
             if not st then
-                local id, isUrl = mediaId(m:GetUrl():ToString())
+                local id, isUrl = tvMediaId(tv, m)
                 if id then
-                    st = { t = "media", d = d, ch = ch, id = id, u = isUrl or nil, p = m:IsPlaying(), paused = m:IsPaused(), ks = {} }
+                    local playing = m:IsPlaying()
+                    local paused = m:IsPaused() or (hasTag(tv, "SmartTV.Viewer") and not playing and not (media.dev[d] and media.dev[d].ending))
+                    st = { t = "media", d = d, ch = ch, id = id, u = isUrl or nil, p = playing, paused = paused, ks = {} }
                     if withPosition and st.p and not isUrl then
                         local f, dur, stuck = tvPosition(gm, tv)
                         if not stuck then st.f, st.dur = f, dur end -- no position is better than a wrong one
@@ -542,7 +647,8 @@ local function localMedia(gm, withPosition)
                     states[d] = st
                 end
             end
-            if st and #st.ks < 8 then st.ks[#st.ks + 1] = tv.Key:ToString() end
+            local k = tv.Key:ToString()
+            if st and #st.ks < 8 and k ~= "" and k ~= "None" then st.ks[#st.ks + 1] = k end
         end
     end
     for _, r in ipairs(FindAllOf("prop_radio_internet_C") or {}) do
@@ -571,6 +677,7 @@ local function hostMedia(gm, t)
 end
 
 local function byKey(class, key)
+    if not key or key == "" or key == "None" then return nil end
     for _, a in ipairs(FindAllOf(class) or {}) do if a:IsValid() and a.Key:ToString() == key then return a end end
 end
 
@@ -597,7 +704,8 @@ local function applyMedia(gm, st, t)
     end
     local m = device and player(device)
     if not m then return false end
-    if mediaId(m:GetUrl():ToString()) ~= st.id then
+    local curId = st.ch and tvMediaId(device, m) or mediaId(m:GetUrl():ToString())
+    if curId ~= st.id then
         local entry = findEntry(list, st.id, st.u)
         if not entry then
             if d.waiting ~= st.id then d.waiting = st.id; log("media: " .. st.d .. " waits for " .. st.id) end
@@ -766,6 +874,7 @@ local function mediaTick(t)
         log("media sync: " .. (ok and "ok" or "off (game changed: lists, TV menu or channel players missing)"))
         if not ok then media.off = true; return end
     end
+    watchTvMedia()
     if role == "client" then return clientMedia(gm, t) end
     local gi = FindFirstOf("mainGameInstance_C")
     local cc = gi and gi:IsValid() and gi.gameRules[CUSTOM_RULE] == true
@@ -1048,10 +1157,13 @@ local function emuStop()
     emu.view = nil
     if not v then return end
     pcall(function()
-        local mat = v.tv:IsValid() and v.tv.dynmat
-        if not (mat and mat:IsValid()) then return end
-        if v.tex and v.tex:IsValid() then mat:SetTextureParameterValue(FName("tex"), v.tex) end
-        for name, value in pairs(v.was) do mat:SetScalarParameterValue(FName(name), value) end
+        if not v.tv:IsValid() then return end
+        local mat = v.tv.dynmat
+        if mat and mat:IsValid() then
+            if v.tex and v.tex:IsValid() then mat:SetTextureParameterValue(FName("tex"), v.tex) end
+            for name, value in pairs(v.was) do mat:SetScalarParameterValue(FName(name), value) end
+        end
+        if v.tagged then setTag(v.tv, "VEmu.AVInput", false) end
     end)
 end
 
@@ -1063,7 +1175,8 @@ end
 local function emuViewTick()
     local p = pawn()
     local at = p:K2_GetActorLocation()
-    local best, bestD
+    local best, bestD, miss = nil, nil, 0
+    local bits = { [0] = 1, [1] = 2, [2] = 4, [3] = 8 }
     for owner, c in pairs(emu.cons) do
         local tv = byKey("prop_tv2_C", c.tv)
         if tv then
@@ -1071,6 +1184,8 @@ local function emuViewTick()
             local d = math.sqrt((l.X - at.X) ^ 2 + (l.Y - at.Y) ^ 2 + (l.Z - at.Z) ^ 2)
             local limit = (emu.view and emu.view.owner == owner) and EMU_FAR or EMU_NEAR
             if d <= limit and (not bestD or d < bestD) then best, bestD = { owner = owner, tv = tv, c = c }, d end
+        elseif c.tv ~= "" and c.tv ~= "None" and bits[owner] then
+            miss = miss + bits[owner]
         end
     end
     local v = emu.view
@@ -1084,6 +1199,8 @@ local function emuViewTick()
         if not v then
             v = { owner = best.owner, tv = best.tv, was = {} }
             emu.view = v
+            -- Tell SmartTV+ (if installed) that a console is driving this screen so it stops re-applying its channel.
+            if setTag(best.tv, "VEmu.AVInput", true) then v.tagged = true end
             pcall(function() v.tex = mat:K2_GetTextureParameterValue(FName("tex")) end)
             for _, name in ipairs({ "static", "active", "disconnected" }) do
                 pcall(function() v.was[name] = mat:K2_GetScalarParameterValue(FName(name)) end)
@@ -1105,10 +1222,10 @@ local function emuViewTick()
         end
         vol = math.floor(math.max(0, 1 - bestD / EMU_FAR) * 20 + 0.5) / 20
     end
-    local sig = (best and best.owner or -1) .. "|" .. tex .. "|" .. vol
+    local sig = (best and best.owner or -1) .. "|" .. tex .. "|" .. vol .. "|" .. miss
     if sig ~= emu.viewSent then
         emu.viewSent = sig
-        emit({ t = "emuView", owner = best and best.owner or -1, tex = tex, vol = vol })
+        emit({ t = "emuView", owner = best and best.owner or -1, tex = tex, vol = vol, miss = miss })
     end
 end
 
@@ -1246,7 +1363,7 @@ local function tick()
             role = m.r
             if role ~= "client" then restoreOwnRule() end
             known, removed = {}, {}
-            media.latest, media.sent, media.dev, media.intents, media.pos, media.offset, media.rulesAt = {}, {}, {}, {}, {}, nil, nil
+            media.latest, media.sent, media.dev, media.intents, media.pos, media.opened, media.offset, media.rulesAt = {}, {}, {}, {}, {}, {}, nil, nil
             media.seeking, media.menuFor = nil, nil
             flags.sent, flags.got, flags.shown, flags.seen, flags.put, flags.hold = {}, {}, {}, {}, {}, {}
             pending = (role == "client") and { ups = {}, ready = false } or nil

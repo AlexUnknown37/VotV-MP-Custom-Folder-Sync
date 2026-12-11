@@ -1,5 +1,13 @@
 # Changes
 
+## 0.5.0 — test 3
+
+- **SmartTV+ (`Moddy-SmartTV_Beta` 1.1.0) compatibility:**
+  - **Console video stream on a TV playing a SmartTV+ channel.** Watching another player's console now tags that TV `VEmu.AVInput` while you watch and removes the tag when you walk away (only if this mod added it), so SmartTV+ yields the screen cleanly instead of re-applying its channel texture every two seconds, and restores its channel when you leave.
+  - **Vanilla TV media sync with SmartTV+.** SmartTV+ routes TV playback through `smarttv_host.exe`, leaving `GetUrl()` empty and formatting the menu clock as `M:SS / M:SS`. The mod now watches `prop_tv2_C:openLink` (clearing its record if a player switches to a SmartTV+-only panel stream) and parses both `M:SS / M:SS` and `H:MM:SS / H:MM:SS` clocks, so synced VHS/custom videos open once instead of restarting every second and keep play/pause and seek positions in sync.
+  - **SmartTV+ phone and projector props.** Those props spawn without a save Key, so Multivoid skips replicating them to clients. `byKey` now ignores empty/`None` keys, and F8 shows a clear notice when a peer's console is plugged into a TV that does not exist in your world.
+  - Tested in the two-game lab with SmartTV+ 1.1.0, VEmu 1.1.1 and ReFusion 1.0.1: console stream + restore on a SmartTV+ channel TV, host-to-client TV playback/pause/resume/seek sync, missing-TV detection on a SmartTV+ projector, and 17/17 checks in the True Netplay lab run (80 comparisons equal, 0 repairs, 0 sound gaps). Legacy SmartTV 0.9.6 is not supported (it depends on Fusion rather than ReFusion, and VEmu 1.x only recognizes SmartTV+).
+
 ## 0.5.0 — test 2
 
 Everything in test 1 (never released), plus:

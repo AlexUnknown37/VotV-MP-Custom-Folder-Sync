@@ -1,4 +1,4 @@
-# VotV Folder Sync 0.5.0 test 2 (beta)
+# VotV Folder Sync 0.5.0 test 3 (beta)
 
 A co-op add-on for **Voices of the Void 0.9.0n** with the **Multivoid** mod. It keeps everyone's game matching:
 
@@ -70,6 +70,7 @@ Tested with SNES, NES and N64 games; other VEmu consoles should work the same wa
 ## Known limits
 
 - Not synced: the wall builder's preview, nails, crack marks, a radio's position inside a song, and the local radio.
+- **SmartTV+ (1.1.0):** console streaming and vanilla TV media sync work on vanilla TVs. SmartTV+'s own phone and projector props are not synced by Multivoid, so other players cannot watch a console plugged into them (F8 tells you when this happens). Streams started from SmartTV+'s own panel stay local. Legacy SmartTV (0.9.6) is not supported.
 - This is a test build. Real players with real gamepads, and three or more players, have had little testing.
 - On a slow or patchy connection Multivoid can slow everything down for the rest of the session.
 

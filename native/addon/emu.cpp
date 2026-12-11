@@ -57,7 +57,7 @@ std::condition_variable wake;
 // what this game's Lua reports
 std::string rom;
 uintptr_t myTex = 0;                 // my console's finished picture (a UTexture2D)
-int watch = -1; uintptr_t viewTex = 0; float volume = 0; // the stream to show here, its render target, how loud
+int watch = -1; uintptr_t viewTex = 0; float volume = 0; int missingTv = 0; // the stream to show here, its render target, how loud, missing TVs bitmask
 // the session
 bool host = true;
 int self = 0;                        // my slot; a client learns it from the host (-1 until then)
@@ -723,6 +723,7 @@ bool FromLua(const std::string& line) {
             watch = owner >= 0 && owner <= 3 ? owner : -1;
             viewTex = message.value("tex", uintptr_t(0));
             volume = std::clamp(message.value("vol", 0.0f), 0.0f, 1.0f);
+            missingTv = message.value("miss", 0);
         } else if (type == "emuAnswer" && message["hash"].is_string()) { // the local player's answer to a ROM offer (lab tests use this)
             Service().AnswerRom(message["hash"].get<std::string>(), message.value("download", false));
         } else if (type == "emuSeat") { // lab tests: what F9 does
@@ -867,7 +868,7 @@ void Tick(bool isHost, const std::vector<int>& peers) {
         net::Reset(); npAt = -1; netQueue.clear(); for (auto& bytes : netQueueBytes) bytes = 0;
         for (int i = 0; i < 4; ++i) Forget(i);
         for (int& seat : mine.seats) seat = -1;
-        need = false; subscribed = -1; announce = true;
+        need = false; subscribed = -1; missingTv = 0; announce = true;
         out.clear(); in.clear();
         videoQueue.clear(); videoQueueBytes = 0; controlQueue.clear();
     }
@@ -1074,7 +1075,11 @@ void Menu() {
     for (int i = 0; i < 4; ++i) {
         if (!streams[i].on) continue;
         ImGui::PushID(i);
-        if (subscribed != i) ImGui::Text("%s has a console on. Walk up to its TV to watch.", Who(i));
+        if (subscribed != i) {
+            if (streams[i].tv.empty()) ImGui::Text("%s has a console on (no TV connected).", Who(i));
+            else if (missingTv & (1 << i)) ImGui::TextWrapped("%s has a console on, but its TV is not in your world (for example, a SmartTV+ phone or projector that Multivoid does not sync).", Who(i));
+            else ImGui::Text("%s has a console on. Walk up to its TV to watch.", Who(i));
+        }
         else {
             ImGui::Text("%s has a console on. You are watching it (%d pictures/s).", Who(i), gotPictures);
             const int port = PortOf(streams[i], self);

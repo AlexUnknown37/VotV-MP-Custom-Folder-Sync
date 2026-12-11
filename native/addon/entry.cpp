@@ -43,7 +43,7 @@ Runtime& Service() {
 void Bootstrap() {
     try {
         keys::Load();
-        Log("Folder Sync 0.5.0-test.2 standalone addon starting; " + keys::Name(keys::menu.load()) + " opens settings");
+        Log("Folder Sync 0.5.0-test.3 standalone addon starting; " + keys::Name(keys::menu.load()) + " opens settings");
         (void)Service();
         emu::net::Init();
         build::Start();
