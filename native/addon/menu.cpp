@@ -22,7 +22,9 @@ std::string Notice() {
     if (GetTickCount64() >= next) {
         next = GetTickCount64() + 500;
         const auto view = Service().Snapshot();
-        text = view.romOffers.empty() ? emu::Notice()
+        text = !view.netplayNeeds.empty()
+            ? "True netplay needs exact file(s) to stay in sync. Press " + keys::Name(keys::menu.load()) + " to sync them."
+            : view.romOffers.empty() ? emu::Notice()
             : "A player is playing " + std::string(Name(view.romOffers.front().file.path)) + ". Press " + keys::Name(keys::menu.load()) + " to download it or just watch.";
     }
     return text;
@@ -49,6 +51,7 @@ void Menu() {
         edit |= ImGui::InputText("VEmu user data", emulation, sizeof(emulation));
         ImGui::TextWrapped("ROM folder: %s\\roms", emulation);
         ImGui::TextWrapped("Core folder: %s\\cores", emulation);
+        ImGui::TextWrapped("BIOS/system folder: %s\\system (synced only when you confirm)", emulation);
         ImGui::TextWrapped("Cores are executable emulator plugins from this host. Enable this only for a host whose cores you accept.");
         edit |= ImGui::Checkbox("Offer the ROM I am playing to the other players (they choose Download or Just watch)", &shareRomOnPlay);
     }
@@ -98,6 +101,35 @@ void Menu() {
             ImGui::EndDisabled();
             ImGui::SameLine();
             if (ImGui::SmallButton("Just watch")) service->AnswerRom(offer.file.hash, false);
+            ImGui::PopID();
+        }
+    }
+    if (!view.netplayNeeds.empty()) {
+        ImGui::SeparatorText("True netplay needs exact files to stay in sync");
+        ImGui::TextWrapped("To prevent desyncs, these files must match the console's owner. Nothing is downloaded without your OK; any replaced file is backed up in FolderSync\\backups.");
+        size_t readyCount = 0;
+        for (const auto& n : view.netplayNeeds) if (n.available && !n.busy) ++readyCount;
+        if (readyCount > 1 && ImGui::Button("Sync all needed files")) {
+            for (const auto& n : view.netplayNeeds) if (n.available && !n.busy) service->AnswerNetplaySync(n.kind, n.hash, true);
+        }
+        for (const auto& n : view.netplayNeeds) {
+            ImGui::PushID((n.kind + "|" + n.hash).c_str());
+            const char* label = n.kind == "core" ? "Core DLL" : n.kind == "bios" ? "BIOS / system" : "ROM";
+            const std::string display = n.path.empty() ? (std::string(label) + " (" + n.hash.substr(0, 12) + "...)") : n.path;
+            if (n.size) ImGui::TextWrapped("%s: %s (%.2f MiB)", label, display.c_str(), static_cast<double>(n.size) / 1048576.0);
+            else ImGui::TextWrapped("%s: %s", label, display.c_str());
+            if (n.busy) {
+                ImGui::TextDisabled("Syncing... true netplay will retry once finished.");
+            } else if (n.available) {
+                if (n.kind == "core") ImGui::TextDisabled("Executable emulator plugin from this host.");
+                if (n.replace) ImGui::TextWrapped("Replaces your different copy (yours is backed up in FolderSync\\backups).");
+                if (ImGui::SmallButton("Sync exact file")) service->AnswerNetplaySync(n.kind, n.hash, true);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Skip (stay on video)")) service->AnswerNetplaySync(n.kind, n.hash, false);
+            } else {
+                ImGui::TextWrapped("%s", n.detail.c_str());
+                if (ImGui::SmallButton("Dismiss")) service->AnswerNetplaySync(n.kind, n.hash, false);
+            }
             ImGui::PopID();
         }
     }

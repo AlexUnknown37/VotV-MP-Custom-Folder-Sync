@@ -39,13 +39,23 @@ void ValidatePath(const std::string& logical) {
         if (end == std::string::npos) break;
         start = end + 1;
     } while (true);
-    Require(parts.size() >= 2 && (parts[0] == "Custom" || parts[0] == "Cores" || parts[0] == "Roms"), "Unknown content root");
+    Require(parts.size() >= 2 && (parts[0] == "Custom" || parts[0] == "Cores" || parts[0] == "Roms" || parts[0] == "System"), "Unknown content root");
 }
 bool Allowed(const std::string& logical) {
     auto ext = Lower(Utf8(Path(logical).extension()));
     if (Prefix(logical, "Cores/"))
         return (logical.find('/', 6) == std::string::npos && Lower(logical).ends_with("_libretro.dll"))
             || (Prefix(logical, "Cores/info/") && ext == ".info");
+    if (Prefix(logical, "System/")) {
+        if (Lower(logical) == "system/required_bios.txt") return false;
+        static const std::set<std::string> bios{
+            ".rom", ".bin", ".pce", ".sms", ".gg", ".nes", ".sfc", ".smc", ".n64", ".z64", ".v64",
+            ".gb", ".gbc", ".gba", ".nds", ".img", ".dat", ".pal", ".db", ".xml", ".json", ".yaml",
+            ".tbl", ".zip", ".bios", ".sf2", ".col", ".ic1", ".a500", ".a600", ".a1200", ".a4000",
+            ".cd32", ".cdtv", ".ext", ".lo", ".cpt", ".m4b", ".s01", ".x1t", ".v32", ".x1", ".min"
+        };
+        return bios.count(ext) != 0;
+    }
     static const std::set<std::string> media{ ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".gif", ".webp", ".wav", ".mp3", ".ogg", ".flac", ".mp4", ".webm", ".avi", ".mov", ".txt", ".json", ".obj", ".mtl" };
     static const std::set<std::string> roms{ ".nes", ".sfc", ".smc", ".gb", ".gbc", ".gba", ".sms", ".gg", ".md", ".gen", ".bin", ".cue", ".iso", ".chd", ".pce", ".n64", ".z64", ".v64", ".nds", ".rom", ".zip", ".7z", ".m3u" };
     return (Prefix(logical, "Roms/") ? roms : media).count(ext) != 0;
@@ -76,7 +86,7 @@ void CheckContent(const Entry& e, const fs::path& staged) {
     if (IsCore(e)) { Require(ext != ".dll" || Has(head, 0, "MZ"), "Core is not a Windows DLL"); if (ext == ".info") CheckText(staged, false); return; }
     // Nothing but a core may be a Windows program, whatever its name says.
     Require(!Has(head, 0, "MZ"), "File is a Windows program, not content");
-    if (IsRom(e)) {
+    if (IsRom(e) || IsSystem(e)) {
         if (ext == ".zip") Require(Has(head, 0, "PK"), "ZIP header missing");
         if (ext == ".7z") Require(Has(head, 0, "7z\xBC\xAF\x27\x1C"), "7z header missing");
         return;
@@ -109,6 +119,7 @@ bool Unusual(const Entry& e) {
 }
 bool IsRom(const Entry& e) { return Prefix(e.path, "Roms/"); }
 bool IsCore(const Entry& e) { return Prefix(e.path, "Cores/"); }
+bool IsSystem(const Entry& e) { return Prefix(e.path, "System/"); }
 bool IsSongKey(const std::string& key) {
     return Prefix(key, "custom/radio/") && key.find('/', 13) == std::string::npos && key.ends_with(".mp3");
 }
@@ -194,7 +205,7 @@ fs::path Resolve(const Settings& settings, const std::string& logical) {
     if (Prefix(logical, "Custom/")) root = Path(settings.custom);
     else {
         Require(settings.enableEmulation, "Emulation sharing is disabled");
-        root = Path(settings.emulation) / (Prefix(logical, "Cores/") ? "cores" : "roms");
+        root = Path(settings.emulation) / (Prefix(logical, "Cores/") ? "cores" : Prefix(logical, "System/") ? "system" : "roms");
     }
     Require(root.is_absolute(), "Content folder must be an absolute path");
     NoLinks(root);
@@ -208,6 +219,7 @@ std::vector<Entry> Scan(const Settings& settings, HashCache* cache) {
     if (settings.enableEmulation) {
         roots.emplace_back("Cores", Path(settings.emulation) / "cores");
         roots.emplace_back("Roms", Path(settings.emulation) / "roms");
+        roots.emplace_back("System", Path(settings.emulation) / "system");
     }
     std::vector<Entry> result;
     HashCache refreshed;

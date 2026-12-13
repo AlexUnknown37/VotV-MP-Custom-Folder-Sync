@@ -8,7 +8,8 @@ With the **VEmu** mod, a console game one player runs is shared with everyone, n
 
 - **Watch.** Walk up to the TV the console is plugged into: you see and hear the game as a live video stream from the owner's PC. You do not need the ROM.
 - **Join and play.** The owner ticks **Let other players join my game as player 2 to 4** in the F8 menu. At that TV, press **F9** to take a controller and play; F9 again gives it back. Seats are handed out in order: the owner is always player 1, the first to take a controller is player 2, the next player 3, then player 4. Keyboard or gamepad. The game runs on the owner's PC only, so you feel the connection's delay.
-- **ROM offer.** A player who does not have the game gets a notice and can download it from the owner in F8, or just keep watching.
+- **ROM & exact-file sync.** A player who does not have the game gets a notice and can download it from the owner in F8, or just keep watching. When **VotV True Netplay** needs an exact core DLL, BIOS/system file or ROM to avoid desyncs, F8 prompts you before downloading anything (and backs up any replaced file).
+- **SmartTV+ (1.1.0).** Console streaming and vanilla TV media sync work on vanilla TVs alongside SmartTV+; SmartTV+'s own phone and projector props are not synced by Multivoid (F8 tells you when a console is plugged into one).
 
 With **VotV True Netplay** also installed, a player who has the same game runs it on their own PC instead and only the button presses travel (no video delay). Players with and without it can share one console.
 

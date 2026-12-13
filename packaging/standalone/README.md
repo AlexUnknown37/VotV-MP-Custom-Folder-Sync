@@ -1,4 +1,4 @@
-# VotV Folder Sync 0.5.0 test 3 (beta)
+# VotV Folder Sync 0.5.0 test 4 (beta)
 
 A co-op add-on for **Voices of the Void 0.9.0n** with the **Multivoid** mod. It keeps everyone's game matching:
 
@@ -40,7 +40,7 @@ Change either one in **F8 > Keys** (combinations such as Ctrl+F8 work too). To g
 - Very large or unusual files wait in F8 until you click **Allow** or **Skip**.
 - Players can offer their own files to the host with **Check my contributions** and **Push** in F8; the host approves each one.
 - If a host's file replaces one of yours, your old one is kept in `%LOCALAPPDATA%\VotV\FolderSync\backups`.
-- **VEmu games:** tick **Enable Emulation** in F8 to receive the host's emulator cores. Cores are programs, so only do this with hosts you trust. Games (ROMs) are never downloaded by themselves: pick them in F8 and click **Download selected ROMs**.
+- **VEmu games:** tick **Enable Emulation** in F8 to receive the host's emulator cores. Cores are programs, so only do this with hosts you trust. Games (ROMs) and BIOS/system files (`VEmu\system`) are never downloaded by themselves: pick ROMs in F8 or confirm when True Netplay asks to sync exact core, BIOS or ROM files to stay in sync.
 
 ## Console games (VEmu)
 

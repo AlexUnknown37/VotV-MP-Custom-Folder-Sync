@@ -37,13 +37,14 @@ Runtime& Service() {
         Log(text);
         if (text == "Custom files changed") build::ToLua(R"({"t":"assets"})");
         if (text.rfind("Synced Roms/", 0) == 0) build::ToLua(R"({"t":"emuRescan"})"); // VEmu rereads its ROM folder
+        if (text == "Netplay sync ready") emu::net::Retry();
     });
     return *runtime;
 }
 void Bootstrap() {
     try {
         keys::Load();
-        Log("Folder Sync 0.5.0-test.3 standalone addon starting; " + keys::Name(keys::menu.load()) + " opens settings");
+        Log("Folder Sync 0.5.0-test.4 standalone addon starting; " + keys::Name(keys::menu.load()) + " opens settings");
         (void)Service();
         emu::net::Init();
         build::Start();

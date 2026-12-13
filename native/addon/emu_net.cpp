@@ -13,10 +13,10 @@
 #include <cmath>
 
 namespace folder_sync::addon::emu::net {
-std::atomic<bool> ownerWanted{false}, useLocal{true};
+std::atomic<bool> ownerWanted{false}, useLocal{true}, ignoreChecks{false};
 namespace {
 netplay_api::Mod mod{};
-std::atomic<bool> installed{false};
+std::atomic<bool> installed{false}, retryWanted{false};
 // set for the length of Tick, network thread
 const std::function<bool(int, std::span<const uint8_t>)>* toGuest = nullptr;
 const std::function<bool(std::span<const uint8_t>)>* toOwner = nullptr;
@@ -86,11 +86,18 @@ const netplay_api::Host host{
     [](int* waitingMs, int* gaps) { *waitingMs = soundWaiting.load(); *gaps = soundGaps.load(); },
     [](int slot, const uint8_t* message, size_t size) { try { return toGuest && (*toGuest)(slot, {message, size}); } catch (...) { return false; } },
     [](const uint8_t* message, size_t size) { try { return toOwner && (*toOwner)({message, size}); } catch (...) { return false; } },
+    [](int owner, const char* kind, const char* path, const char* hash, uint64_t size) {
+        try { Service().RequestNetplaySync(owner, kind ? kind : "", path ? path : "", hash ? hash : "", size); } catch (...) {}
+    },
+    [] { try { Service().ClearNetplayNeeds(); } catch (...) {} },
+    [] { return ignoreChecks.load(); },
 };
 netplay_api::Offer Plain(const Offer& offer) {
     netplay_api::Offer plain{};
     strncpy_s(plain.rom, offer.rom.c_str(), _TRUNCATE); strncpy_s(plain.core, offer.core.c_str(), _TRUNCATE); plain.size = offer.size;
     strncpy_s(plain.coreFile, offer.coreFile.c_str(), _TRUNCATE);
+    strncpy_s(plain.bios, offer.bios.c_str(), _TRUNCATE);
+    strncpy_s(plain.romName, offer.romName.c_str(), _TRUNCATE);
     return plain;
 }
 }
@@ -136,7 +143,9 @@ Offer Mine() {
     netplay_api::Offer plain{};
     if (!Installed() || !mod.mine(&plain)) return {};
     return {std::string(plain.rom, strnlen(plain.rom, 64)), std::string(plain.core, strnlen(plain.core, 64)), plain.size,
-            std::string(plain.coreFile, strnlen(plain.coreFile, 64))};
+            std::string(plain.coreFile, strnlen(plain.coreFile, 64)),
+            std::string(plain.bios, strnlen(plain.bios, sizeof(plain.bios) - 1)),
+            std::string(plain.romName, strnlen(plain.romName, sizeof(plain.romName) - 1))};
 }
 void Guest(int slot, bool on) { if (Installed()) mod.guest(slot, on); }
 void Reset() { if (Installed()) mod.reset(); }
@@ -148,6 +157,7 @@ void FromGuest(int slot, std::span<const uint8_t> message) { if (Installed()) mo
 void FromOwner(std::span<const uint8_t> message) { if (Installed()) mod.fromOwner(message.data(), message.size()); }
 void Tick(const std::function<bool(int, std::span<const uint8_t>)>& guests, const std::function<bool(std::span<const uint8_t>)>& owner) {
     if (!Installed()) return;
+    if (retryWanted.exchange(false) && mod.retry) mod.retry();
     toGuest = &guests; toOwner = &owner;
     mod.tick();
     toGuest = nullptr; toOwner = nullptr;
@@ -156,4 +166,5 @@ std::string Line(bool mine) {
     char text[768];
     return Installed() ? std::string(text, mod.line(mine, text, sizeof text)) : std::string();
 }
+void Retry() { retryWanted.store(true); }
 }

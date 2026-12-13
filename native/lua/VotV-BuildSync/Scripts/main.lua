@@ -3,7 +3,7 @@
 -- state folder; the DLL carries them over the Multivoid connection and the host validates clients.
 -- Host-authoritative: the host's walls win. A client only proposes new frames and brick/health changes.
 
-local VERSION = "0.5.0-test.3"
+local VERSION = "0.5.0-test.4"
 -- Index order is the wire contract with build_wire.h. 4+ is decor (posters stuck on walls, rugs laid on
 -- floors): save actors Multivoid does not sync, which a client may place and take down.
 local CLASSES = { [0] = "customWall_unfinished_C", "customWall_C", "customWall_wetConcrete_C", "customWall_rad_C", "poster_c", "rug_c" }

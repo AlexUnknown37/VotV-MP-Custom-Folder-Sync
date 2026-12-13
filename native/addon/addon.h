@@ -55,14 +55,15 @@ int Painted();                                                    // any thread:
 // but for the two switches, Installed and Line.
 namespace net {
 bool Installed();                     // any thread: the true netplay mod is there and was loaded
-// What a guest must have to run the owner's game itself: the game file and the core, by SHA-256, and the file's size.
+// What a guest must have to run the owner's game itself: the game file, the core, any BIOS/system files present on the owner, and bare ROM filename.
 struct Offer {
-    std::string rom, core; uint64_t size = 0; std::string coreFile;
+    std::string rom, core; uint64_t size = 0; std::string coreFile, bios, romName;
     bool operator==(const Offer&) const = default;
     explicit operator bool() const { return !rom.empty(); }
 };
 extern std::atomic<bool> ownerWanted; // my console's games run ready for netplay (they load through the netplay mod's wrapper core)
 extern std::atomic<bool> useLocal;    // with a seat in such a game, this PC runs it itself
+extern std::atomic<bool> ignoreChecks; // Advanced User: force join ignoring core/BIOS/ROM hash checks (may desync)
 void Init();                                                   // once at start, before VEmu loads a console
 void Console(const std::string& rom, const std::string& core); // what my console runs now (empty: nothing)
 Offer Mine();                                                  // set while my console runs ready for netplay
@@ -76,6 +77,7 @@ void FromGuest(int slot, std::span<const uint8_t> message);
 void FromOwner(std::span<const uint8_t> message);
 void Tick(const std::function<bool(int, std::span<const uint8_t>)>& toGuest, const std::function<bool(std::span<const uint8_t>)>& toOwner); // never under the emulator's lock
 std::string Line(bool mine);                                   // any thread: a status line for the F8 menu, or empty
+void Retry();                                                  // any thread: exact files finished syncing, retry starting
 }
 }
 fs::path StateDirectory();

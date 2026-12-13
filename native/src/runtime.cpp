@@ -85,6 +85,7 @@ struct Runtime::Impl {
     std::array<std::string, 4> playingBy;       // host: the hash each client says it plays
     std::array<std::set<std::string>, 4> told;  // hashes already offered to each peer this session
     std::vector<RomOffer> romOffers;            // offers waiting for my answer
+    std::vector<NetplayNeed> netplayNeeds;      // exact files True Netplay asked to sync
     std::map<std::string, uint64_t> offerIds;   // host: hash -> the client's upload id
     std::set<std::string> answered;             // hashes I answered this session
 
@@ -204,7 +205,7 @@ struct Runtime::Impl {
         for (const auto& file : automatic) view.queuedBytes += file.size;
         for (const auto& [path, entry] : remote) if (IsRom(entry)) view.roms.push_back(entry);
         for (const auto& [id, offer] : approvals) view.approvals.push_back(offer.view);
-        view.held = held; view.romOffers = romOffers;
+        view.held = held; view.romOffers = romOffers; view.netplayNeeds = netplayNeeds;
         if (active.running && !active.host) for (const auto& [path, file] : local) {
             if (IsSongKey(path)) continue; // songs are shared from "Share my music"
             auto found = remote.find(path);
@@ -254,6 +255,7 @@ struct Runtime::Impl {
         if (std::erase_if(received, [&](const auto& item) {
             auto found = local.find(item.first); return found == local.end() || found->second.hash != item.second.hash; })) SaveMusic();
         musicChanged = true;
+        RefreshNetplayNeeds(true);
         // The game loads custom images/videos once at startup; tell the game-side mod to reload when they
         // change. Wait for a whole batch of downloads so ten new files cause one reload, not ten.
         if (!downloads.empty() || !wants.empty() || !automatic.empty() || awaitingCatalog) return;
@@ -268,6 +270,61 @@ struct Runtime::Impl {
         if (customSeen && signature != customSignature) Note("Custom files changed");
         customSignature = std::move(signature); customSeen = true;
     }
+    void RefreshNetplayNeeds(bool notifyReady = true) {
+        bool anyRemoved = false;
+        for (auto it = netplayNeeds.begin(); it != netplayNeeds.end();) {
+            auto& n = *it;
+            bool have = false;
+            if (n.kind == "rom") {
+                for (const auto& [k, f] : local) if (IsRom(f) && f.hash == n.hash && (!n.size || f.size == n.size)) { have = true; break; }
+            } else if (!n.path.empty()) {
+                auto f = local.find(PathKey(n.path));
+                if (f != local.end() && f->second.hash == n.hash) have = true;
+            }
+            if (have) { it = netplayNeeds.erase(it); anyRemoved = true; continue; }
+            n.busy = std::any_of(automatic.begin(), automatic.end(), [&](const Entry& e) { return e.hash == n.hash; })
+                || std::any_of(wants.begin(), wants.end(), [&](const auto& w) { return w.second.file.hash == n.hash; })
+                || std::any_of(downloads.begin(), downloads.end(), [&](const auto& d) { return d.second.want.file.hash == n.hash; });
+            n.available = false; n.replace = false; n.detail.clear();
+            if (!cfg.enableEmulation) {
+                n.detail = "Tick 'Enable Emulation' above and click Save settings to sync this file.";
+            } else if (!active.host) {
+                const Entry* match = nullptr;
+                if (n.kind == "rom") {
+                    for (const auto& [k, e] : remote) if (IsRom(e) && e.hash == n.hash && (!n.size || e.size == n.size)) { match = &e; break; }
+                } else if (!n.path.empty()) {
+                    auto found = remote.find(PathKey(n.path));
+                    if (found != remote.end() && found->second.hash == n.hash) match = &found->second;
+                }
+                if (match) {
+                    n.available = true; n.path = match->path; n.size = match->size;
+                    auto existing = local.find(PathKey(match->path));
+                    n.replace = existing != local.end() && existing->second.hash != match->hash;
+                } else if (n.peer != 0 && n.kind == "core") {
+                    n.detail = "Cores sync from the host only; ask the host to share this exact core build.";
+                } else if (n.peer != 0) {
+                    n.detail = "This file is on another guest; ask the host to get it first, then click Sync now.";
+                } else {
+                    n.detail = "Not in the host's catalog yet. Check that the host ticked Enable Emulation, then click Sync now.";
+                }
+            } else {
+                if (n.kind == "rom") {
+                    auto offer = std::find_if(romOffers.begin(), romOffers.end(), [&](const RomOffer& o) { return o.file.hash == n.hash; });
+                    if (offer != romOffers.end()) {
+                        n.available = true; n.path = offer->file.path; n.size = offer->file.size; n.replace = offer->conflict;
+                    } else {
+                        n.detail = "Ask the console's owner to enable 'Offer the ROM I am playing', or push the ROM.";
+                    }
+                } else if (n.kind == "core") {
+                    n.detail = "Cores sync from the host only; both PCs must use the same core build.";
+                } else {
+                    n.detail = "Ask the console's owner to push this BIOS/system file (My contributions), then approve it.";
+                }
+            }
+            ++it;
+        }
+        if (notifyReady && anyRemoved && netplayNeeds.empty() && onStatus) onStatus("Netplay sync ready");
+    }
     // What a client may see in my catalog, and so fetch from me.
     bool Visible(int peer, const std::string& key, const Entry& file, bool emulation) const {
         if (IsSongKey(key)) {
@@ -276,7 +333,7 @@ struct Runtime::Impl {
             for (int other = 1; other < 4 && !share; ++other) share = other != peer && relay[other].count(file.hash);
             return share;
         }
-        return !(IsCore(file) || IsRom(file)) || (cfg.enableEmulation && emulation);
+        return !(IsCore(file) || IsRom(file) || IsSystem(file)) || (cfg.enableEmulation && emulation);
     }
     void Catalog(int peer, bool emulation) {
         if (catalogs.count(peer)) return;
@@ -421,7 +478,7 @@ struct Runtime::Impl {
             assembling.clear(); catalogBytes = 0; awaitingCatalog = true; lastCatalog = Clock::now();
         } else if (op == "catalog-file" && !active.host && frame.peer == 0 && catalog && id == catalog) {
             auto file = message.at("file").get<Entry>(); Validate(file, cfg.maxFileBytes);
-            if ((IsCore(file) || IsRom(file)) && (!cfg.enableEmulation || !hostEmulation)) throw std::runtime_error("Unconsented emulation entry");
+            if ((IsCore(file) || IsRom(file) || IsSystem(file)) && (!cfg.enableEmulation || !hostEmulation)) throw std::runtime_error("Unconsented emulation entry");
             if (file.size > 1024ull * 1024 * 1024 * 1024 - catalogBytes) throw std::runtime_error("Catalog exceeds 1 TiB");
             if (assembling.size() >= announced || !assembling.emplace(PathKey(file.path), file).second) throw std::runtime_error("Duplicate or excess catalog entries");
             catalogBytes += file.size; lastCatalog = Clock::now();
@@ -434,10 +491,10 @@ struct Runtime::Impl {
             RefreshLocal(); held.clear();
             for (const auto& [path, file] : remote) {
                 auto found = local.find(path);
-                // ROMs are listed but never automatically fetched on join. Songs go by content, not name:
-                // one I already have anywhere, or deleted from "Received music", is not fetched.
-                if (IsRom(file) || (IsSongKey(path) ? Have(file.hash) || deleted.count(file.hash) != 0
-                                                    : found != local.end() && Same(file, found->second))) continue;
+                // ROMs and BIOS/system files are listed but never automatically fetched on join. Songs go by content,
+                // not name: one I already have anywhere, or deleted from "Received music", is not fetched.
+                if (IsRom(file) || IsSystem(file) || (IsSongKey(path) ? Have(file.hash) || deleted.count(file.hash) != 0
+                                                                      : found != local.end() && Same(file, found->second))) continue;
                 const auto decision = path + '|' + file.hash;
                 if (!Unusual(file) || allowed.count(decision)) automatic.push_back(file);
                 else if (!skipped.count(decision)) held.push_back(file);
@@ -572,7 +629,7 @@ struct Runtime::Impl {
                 if (next.epoch != active.epoch || next.running != active.running || next.host != active.host
                     || (!next.host && next.peers[0] != active.peers[0])) {
                     Clear(); active = next; peerCatalog = {}; hello = {}; relay = {}; quota = {}; sent.clear();
-                    playingBy = {}; told = {}; romOffers.clear(); offerIds.clear(); answered.clear(); playOffers.clear();
+                    playingBy = {}; told = {}; romOffers.clear(); netplayNeeds.clear(); offerIds.clear(); answered.clear(); playOffers.clear();
                     if (active.running) { session = Stamp(); RefreshLocal(); if (!active.host) BeginSync(); }
                     else Note("Waiting for a Multivoid session");
                 } else {
@@ -591,6 +648,7 @@ struct Runtime::Impl {
                         relay[peer].clear(); // a departed client's songs are no longer passed on
                         playingBy[peer].clear(); told[peer].clear();
                         std::erase_if(romOffers, [&](const RomOffer& offer) { return offer.peer == peer; });
+                        std::erase_if(netplayNeeds, [&](const NetplayNeed& need) { return need.peer == peer; });
                     }
                     active = next;
                 }
@@ -726,6 +784,72 @@ void Runtime::AnswerRom(const std::string& hash, bool download) {
         std::erase_if(p->romOffers, [&](const RomOffer& other) { return other.file.hash == hash; });
         p->Note((download ? "Downloading " : "Just watching: ") + Utf8(Path(offer.file.path).filename()));
     });
+}
+void Runtime::RequestNetplaySync(int peer, const std::string& kind, const std::string& pathHint, const std::string& hash, uint64_t size) {
+    p->Enqueue([this, peer, kind, pathHint, hash, size] {
+        if (!p->active.running || (kind != "core" && kind != "bios" && kind != "rom") || hash.size() != 64) return;
+        p->RefreshLocal(); // verify current disk state so a recently deleted/changed file is never hidden by a stale cache
+        for (auto& existing : p->netplayNeeds) {
+            if (existing.kind == kind && existing.hash == hash) {
+                existing.peer = peer;
+                if (existing.path.empty() && !pathHint.empty()) existing.path = pathHint;
+                if (!existing.size && size) existing.size = size;
+                p->RefreshNetplayNeeds(false);
+                return;
+            }
+        }
+        if (p->netplayNeeds.size() >= 16) return;
+        p->netplayNeeds.push_back({peer, kind, pathHint, hash, size});
+        p->RefreshNetplayNeeds(false);
+        const bool stillNeeded = std::any_of(p->netplayNeeds.begin(), p->netplayNeeds.end(), [&](const NetplayNeed& n) { return n.kind == kind && n.hash == hash; });
+        if (stillNeeded) p->Note("True netplay needs an exact " + kind + " file" + (pathHint.empty() ? std::string() : " (" + pathHint + ")") + "; open F8 to sync it");
+    }, false);
+}
+void Runtime::AnswerNetplaySync(const std::string& kind, const std::string& hash, bool sync) {
+    p->Enqueue([this, kind, hash, sync] {
+        auto it = std::find_if(p->netplayNeeds.begin(), p->netplayNeeds.end(), [&](const NetplayNeed& n) { return n.kind == kind && n.hash == hash; });
+        if (it == p->netplayNeeds.end()) return;
+        if (!sync) {
+            const auto label = it->path.empty() ? it->kind : it->path;
+            p->netplayNeeds.erase(it);
+            p->Note("Skipped exact sync for " + label + " (staying on video)");
+            return;
+        }
+        if (!p->cfg.enableEmulation) throw std::runtime_error("Enable Emulation in settings first");
+        p->RefreshNetplayNeeds();
+        it = std::find_if(p->netplayNeeds.begin(), p->netplayNeeds.end(), [&](const NetplayNeed& n) { return n.kind == kind && n.hash == hash; });
+        if (it == p->netplayNeeds.end()) return;
+        if (!it->available) throw std::runtime_error(it->detail.empty() ? "Exact file is not available from the host yet" : it->detail);
+        if (!p->active.host) {
+            const Entry* match = nullptr;
+            if (kind == "rom") {
+                for (const auto& [k, e] : p->remote) if (IsRom(e) && e.hash == hash && (!it->size || e.size == it->size)) { match = &e; break; }
+            } else {
+                auto found = p->remote.find(PathKey(it->path));
+                if (found != p->remote.end() && found->second.hash == hash) match = &found->second;
+            }
+            if (!match) throw std::runtime_error("Exact file is no longer in the host catalog; click Sync now");
+            const bool queued = std::any_of(p->automatic.begin(), p->automatic.end(), [&](const Entry& e) { return PathKey(e.path) == PathKey(match->path) && e.hash == match->hash; });
+            if (!queued) p->automatic.push_back(*match);
+            it->busy = true;
+            p->Note("Syncing exact " + kind + " for true netplay: " + match->path);
+        } else if (kind == "rom") {
+            auto offer = std::find_if(p->romOffers.begin(), p->romOffers.end(), [&](const RomOffer& o) { return o.file.hash == hash; });
+            if (offer == p->romOffers.end()) throw std::runtime_error("ROM offer is no longer available");
+            const auto id = p->offerIds[hash];
+            if (!id || p->wants.size() >= 4) throw std::runtime_error("Wait for current transfers to finish, then try again");
+            const auto prev = OldHash(Resolve(p->cfg, offer->file.path));
+            p->MustControl(offer->peer, {{"op", "permit"}, {"id", id}});
+            p->wants.emplace(Impl::Id{offer->peer, id}, Impl::Want{offer->file, prev, true});
+            p->answered.insert(hash);
+            p->romOffers.erase(offer);
+            it->busy = true;
+            p->Note("Syncing exact ROM for true netplay: " + it->path);
+        }
+    });
+}
+void Runtime::ClearNetplayNeeds() {
+    p->Enqueue([this] { p->netplayNeeds.clear(); }, false);
 }
 void Runtime::Push(const std::string& path) {
     p->Enqueue([this, path] {

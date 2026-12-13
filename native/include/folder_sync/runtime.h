@@ -26,6 +26,18 @@ struct Received { std::string file, hash; uint64_t size = 0; std::string session
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Received, file, hash, size, session, from)
 // A ROM another player is playing that I do not have. conflict: a different file of that name is here (never replaced).
 struct RomOffer { int peer = 0; Entry file; bool conflict = false; };
+// An exact file (core, BIOS/system file, or ROM) True Netplay needs to stay in sync. Never downloaded without asking.
+struct NetplayNeed {
+    int peer = 0;
+    std::string kind;       // "core", "bios", "rom"
+    std::string path;       // logical path ("Cores/...", "System/...", "Roms/...") or hint
+    std::string hash;       // required exact SHA-256
+    uint64_t size = 0;
+    bool available = false; // can be downloaded with exact hash right now
+    bool replace = false;   // a different local file already exists at this path (backed up before replacing)
+    bool busy = false;      // currently queued or downloading
+    std::string detail;     // explanation when !available
+};
 struct Transfer { std::string path; uint64_t done = 0, size = 0; bool upload = false; };
 struct View {
     Settings settings;
@@ -40,6 +52,7 @@ struct View {
     std::vector<Song> music;                  // my own radio songs and whether I share them
     std::vector<Received> received, deleted;  // songs from other players; deleted ones are not fetched again
     std::vector<RomOffer> romOffers;          // waiting for Download or Just watch
+    std::vector<NetplayNeed> netplayNeeds;    // exact files True Netplay asked to sync (user chooses Sync or Skip)
 };
 class Runtime {
 public:
@@ -65,6 +78,10 @@ public:
     // The ROM file my console runs now (absolute path, empty when none). Offered to the others when the setting is on.
     void PlayingRom(const std::string& absolutePath);
     void AnswerRom(const std::string& hash, bool download);
+    // Exact files True Netplay needs (core, BIOS/system file, or ROM): shown as an explicit sync prompt in F8.
+    void RequestNetplaySync(int peer, const std::string& kind, const std::string& pathHint, const std::string& hash, uint64_t size);
+    void AnswerNetplaySync(const std::string& kind, const std::string& hash, bool sync);
+    void ClearNetplayNeeds();
 private:
     struct Impl;
     std::unique_ptr<Impl> p;

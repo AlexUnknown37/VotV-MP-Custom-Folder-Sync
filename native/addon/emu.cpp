@@ -111,7 +111,11 @@ int PortOf(const Stream& stream, int slot) { // 1..3, or 0 when that player has 
 }
 std::string Con(int owner, const Stream& s) {
     json con{{"op", "con"}, {"owner", owner}, {"on", s.on}, {"join", s.join}, {"tv", s.tv}, {"seats", {s.seats[0], s.seats[1], s.seats[2]}}};
-    if (s.net) con["net"] = {s.net.rom, s.net.size, s.net.core, s.net.coreFile};
+    if (s.net) {
+        con["net"] = {s.net.rom, s.net.size, s.net.core, s.net.coreFile};
+        if (!s.net.bios.empty()) con["bios"] = s.net.bios;
+        if (!s.net.romName.empty()) con["romName"] = s.net.romName;
+    }
     if (!s.system.empty()) con["sys"] = s.system;
     if (!s.game.empty()) con["game"] = s.game;
     return con.dump(-1, ' ', false, json::error_handler_t::replace); // tv comes from another player
@@ -820,8 +824,37 @@ void Receive(int slot, bool live, std::span<const uint8_t> body) {
             for (size_t i = 0; i < 3 && i < seats.size(); ++i) if (seats[i] >= 0 && seats[i] <= 3 && seats[i] != owner) next.seats[i] = seats[i];
             if (const auto offer = message.find("net"); offer != message.end() && offer->is_array() && offer->size() == 4
                 && (*offer)[0].is_string() && (*offer)[1].is_number_unsigned() && (*offer)[2].is_string() && (*offer)[3].is_string()) {
-                next.net = {(*offer)[0].get<std::string>(), (*offer)[2].get<std::string>(), (*offer)[1].get<uint64_t>(), (*offer)[3].get<std::string>()};
-                if (!IsHash(next.net.rom) || !IsHash(next.net.core) || !IsCoreFile(next.net.coreFile) || !next.net.size || next.net.size > 64ull * 1024 * 1024) next.net = {};
+                std::string bios;
+                bool biosOk = true;
+                if (const auto b = message.find("bios"); b != message.end()) {
+                    if (!b->is_string() || b->get_ref<const std::string&>().size() >= 2048) biosOk = false;
+                    else {
+                        bios = b->get<std::string>();
+                        size_t count = 0;
+                        for (size_t at = 0; at < bios.size() && biosOk;) {
+                            const size_t end = std::min(bios.find('\n', at), bios.size());
+                            const auto line = bios.substr(at, end - at);
+                            at = end + 1;
+                            const size_t eq = line.rfind('=');
+                            const std::string rel = eq == std::string::npos ? std::string() : line.substr(0, eq);
+                            const std::string h = eq == std::string::npos ? std::string() : line.substr(eq + 1);
+                            biosOk = ++count <= 32 && !rel.empty() && rel.size() <= 128 && rel.front() != '/' && rel.back() != '/'
+                                && rel.find("..") == std::string::npos && rel.find('\\') == std::string::npos
+                                && rel.find_first_of("<>:\"|?*") == std::string::npos && IsHash(h);
+                            for (unsigned char c : rel) if (c < 32) biosOk = false;
+                        }
+                    }
+                }
+                std::string romName;
+                if (const auto rn = message.find("romName"); rn != message.end() && rn->is_string()) {
+                    const auto& s = rn->get_ref<const std::string&>();
+                    bool ok = !s.empty() && s.size() < 128 && s.find("..") == std::string::npos
+                        && s.find_first_of("/\\<>:\"|?*") == std::string::npos;
+                    for (unsigned char c : s) if (c < 32) ok = false;
+                    if (ok) romName = s;
+                }
+                next.net = {(*offer)[0].get<std::string>(), (*offer)[2].get<std::string>(), (*offer)[1].get<uint64_t>(), (*offer)[3].get<std::string>(), bios, romName};
+                if (!biosOk || !IsHash(next.net.rom) || !IsHash(next.net.core) || !IsCoreFile(next.net.coreFile) || !next.net.size || next.net.size > 64ull * 1024 * 1024) next.net = {};
             }
             if (!next.on) Forget(owner);
             else { streams[owner] = next; TellLua(owner, next); }
@@ -1099,6 +1132,14 @@ void Menu() {
             else if (streams[i].net) {
                 bool local = net::useLocal.load();
                 if (ImGui::Checkbox("Run the game on my own PC when I play along (true netplay; needs the same game file)", &local)) net::useLocal.store(local);
+                if (local) {
+                    bool force = net::ignoreChecks.load();
+                    if (ImGui::Checkbox("Force join: ignore file checks (Advanced User - may desync)", &force)) {
+                        net::ignoreChecks.store(force);
+                        if (force) { Service().ClearNetplayNeeds(); net::Retry(); }
+                    }
+                    if (force) ImGui::TextDisabled("Skips core, BIOS, and ROM hash checks (matches ROM by filename/stem if needed).");
+                }
                 if (const auto line = net::Line(false); !line.empty()) ImGui::TextWrapped("%s", line.c_str());
             }
         }

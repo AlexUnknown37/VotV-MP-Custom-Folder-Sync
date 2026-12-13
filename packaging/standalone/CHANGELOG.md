@@ -1,5 +1,13 @@
 # Changes
 
+## 0.5.0 — test 4
+
+- **Exact file-safety and "ask to sync" prompts for True Netplay (interface version 3 — update VotV True Netplay to 0.1.0 test 3 together):**
+  - **BIOS / system files (`VEmu\system`).** When **Enable Emulation** is on, Folder Sync now catalogs BIOS and coprocessor firmware files under `System/` (skipping `REQUIRED_BIOS.txt` and refusing DLLs / `MZ` executables). They are never downloaded automatically on join; they sync only when you confirm.
+  - **Ask to sync missing or mismatched files.** When True Netplay needs an exact core DLL, BIOS/system file or ROM to prevent desyncs, Folder Sync shows an on-screen notice and a dedicated prompt in F8 (**Sync exact file** / **Sync all needed files** / **Skip**). Replacing a different local copy backs up yours into `FolderSync\backups` first, and True Netplay retries automatically once the download finishes.
+  - **Force join: ignore file checks (Advanced User).** Added an optional session-only toggle under True Netplay in F8 for players who know their files differ (e.g. translated/patched ROMs or a different local core/BIOS build); skips hash checks and falls back to matching the ROM by filename or stem.
+  - Verified with 115 native unit checks, 52 regression checks, 11 `netplay-test connect` checks, and a two-game live lab run under interface version 3.
+
 ## 0.5.0 — test 3
 
 - **SmartTV+ (`Moddy-SmartTV_Beta` 1.1.0) compatibility:**

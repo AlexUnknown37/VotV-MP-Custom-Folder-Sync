@@ -24,6 +24,7 @@ struct Settings {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, custom, emulation, enableEmulation, interval, maxFileBytes, shareRomOnPlay)
 bool IsRom(const Entry& e);
 bool IsCore(const Entry& e);
+bool IsSystem(const Entry& e);
 // Top-level Custom/radio/*.mp3, the only files the game's radio plays. The key is PathKey(path).
 bool IsSongKey(const std::string& key);
 bool IsSong(const Entry& e);
