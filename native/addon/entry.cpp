@@ -36,28 +36,25 @@ Runtime& Service() {
     static auto* runtime = new Runtime(StateDirectory(), [](const std::string& text) {
         Log(text);
         if (text == "Custom files changed") build::ToLua(R"({"t":"assets"})");
-        if (text.rfind("Synced Roms/", 0) == 0) build::ToLua(R"({"t":"emuRescan"})"); // VEmu rereads its ROM folder
-        if (text == "Netplay sync ready") emu::net::Retry();
+        if (text.rfind("Synced Roms/", 0) == 0) emu::RescanRoms(); // VEmu rereads its ROM folder (if True Netplay is paired)
+        if (text == "Netplay sync ready") emu::RetryNetplay();
     });
     return *runtime;
 }
 void Bootstrap() {
     try {
         keys::Load();
-        Log("Folder Sync 0.5.0-test.4 standalone addon starting; " + keys::Name(keys::menu.load()) + " opens settings");
+        Log("Folder Sync 0.6.0-test.1 standalone addon starting; " + keys::Name(keys::menu.load()) + " opens settings");
         (void)Service();
-        emu::net::Init();
         build::Start();
         const auto result = MH_Initialize();
         if (result != MH_OK && result != MH_ERROR_ALREADY_INITIALIZED) throw std::runtime_error("Cannot initialize hooks");
         bool network = false, overlay = false;
-        int vemuTries = 60; // two minutes without VEmu: every mod is loaded long before that, so it is not installed
         auto nextProbe = std::chrono::steady_clock::now();
         for (;;) {
             if (enabled.load()) {
                 auto now = std::chrono::steady_clock::now();
                 if (now >= nextProbe) {
-                    if (vemuTries > 0 && !GuardVEmu()) --vemuTries; // first: it must not depend on the sync starting
                     if (!network) network = InstallNetworkAdapter();
                     if (!overlay) overlay = InstallOverlay();
                     nextProbe = now + std::chrono::seconds(2);

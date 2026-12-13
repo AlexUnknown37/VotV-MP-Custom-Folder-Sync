@@ -1,5 +1,14 @@
 # Changes
 
+## 0.6.0 — test 1
+
+- **Modular split — VEmu console multiplayer moved to standalone/pairable mods:**
+  - All VEmu console runtime code (H.264/OpenH264 video streaming, Opus audio, P2–P4 controls, VEmu memory guards, and VEmu Lua) moved out of Folder Sync into **VotV True Netplay (`0.2.0`)** and the lightweight **VEmu MP Video Streaming (`0.1.0`)**.
+  - **Folder Sync (`0.6.0`)** stays slim and focused on Custom assets, wall/decor sync, custom posters/rugs/paintings/flags, TV & internet radio media sync (with SmartTV+ 1.1.0 support), shared music, and optional VEmu file sync (**Enable Emulation** for cores, client-chosen ROMs, and confirmed BIOS/system files).
+  - **Automatic pairing (`folder_sync_host_connect`, ABI version 1):** when either **VotV True Netplay 0.2.0+** or **VEmu MP Video Streaming 0.1.0+** is installed alongside Folder Sync, it automatically pairs regardless of mod load order — sharing Folder Sync's single Multivoid hook, single 8 KiB bandwidth budget, single F8 menu, and exact-file sync prompts.
+  - **Mixed-install cross-play:** a peer running standalone True Netplay or VEmu MP Video Streaming sends `{"op":"caps","sync":false}` so Folder Sync cleanly skips file/building sync for that peer while consoles still cross-play.
+  - Verified with **115/115** native unit checks, **52/52** regression checks, paired two-game lab testing (3,001 frames, 50/50 state checks equal, 0 repairs, exact-ROM sync prompt triggered across ABI), mixed paired-host ↔ standalone-client cross-play (2,844 frames, 47/47 state checks equal, 0 repairs), and duplicate-mod guard verification.
+
 ## 0.5.0 — test 4
 
 - **Exact file-safety and "ask to sync" prompts for True Netplay (interface version 3 — update VotV True Netplay to 0.1.0 test 3 together):**

@@ -3,7 +3,7 @@
 -- state folder; the DLL carries them over the Multivoid connection and the host validates clients.
 -- Host-authoritative: the host's walls win. A client only proposes new frames and brick/health changes.
 
-local VERSION = "0.5.0-test.4"
+local VERSION = "0.6.0-test.1"
 -- Index order is the wire contract with build_wire.h. 4+ is decor (posters stuck on walls, rugs laid on
 -- floors): save actors Multivoid does not sync, which a client may place and take down.
 local CLASSES = { [0] = "customWall_unfinished_C", "customWall_C", "customWall_wetConcrete_C", "customWall_rad_C", "poster_c", "rug_c" }
@@ -1091,228 +1091,6 @@ local function clientTick(live)
     end
 end
 
----------------------------------------------------------------- emulator (VEmu consoles)
--- The addon DLL does the heavy part (ROM offers, video, sound, buttons). This side only tells it what the game world
--- holds: which console runs a game here, and where its picture is.
--- Never load VEmu's device classes from here: VEmu remembers the class object once, and stops seeing every console
--- in this game if that class is unloaded again (lab-vemu-start-findings.md). Finding a loaded class is safe.
-local EMU_BASE = "/Game/Mods/LibretroCpp/Actors/BP_LibretroDeviceBase.BP_LibretroDeviceBase_C"
-local EMU_DISPENSER = "/Game/Mods/LibretroCpp/Actors/BP_CartridgeDispenser"
-local EMU_NEAR, EMU_FAR = 2500, 3000 -- distance to a TV: watching starts inside the first and stops outside the second
--- cons: the other players' running consoles by slot { tv = the TV's Key, w, h }; view: the one shown here
--- cores: the core file each console was loaded with; net: the addon's request to load my game again (see emuNet)
-local emu = { sent = "", rescan = nil, roms = {}, cores = {}, hooked = nil, cons = {}, view = nil, viewSent = "", net = nil }
-
-local function text(v) -- FName or FString property, "" when missing
-    local ok, s = pcall(function() return v:ToString() end)
-    return ok and type(s) == "string" and s or ""
-end
-
--- The console's Inserted* fields are only filled when a cartridge is pushed in by hand, so the ROM file is taken
--- from the call VEmu itself listens to. Registered again if the class was reloaded (a new class object).
-local function watchLoads(cls)
-    local at = cls:GetAddress()
-    if emu.hooked == at then return end
-    emu.hooked = at
-    local ok, err = pcall(RegisterHook, EMU_BASE .. ":LoadCartridge", function(self, core, rom)
-        local fine, name, path, with = pcall(function() return self:get():GetFullName(), rom:get():ToString(), core:get():ToString() end)
-        if fine then emu.roms[name], emu.cores[name] = path, with end
-    end)
-    log(ok and "emu: watching cartridge loads" or ("emu: cannot watch cartridge loads: " .. tostring(err)))
-end
-
-local function consoles()
-    local cls = keep("emu class", function() return StaticFindObject(EMU_BASE) end, 2)
-    if cls then watchLoads(cls) end
-    local pc = cls and FindFirstOf("PlayerController")
-    local out, list = {}, {}
-    if pc then statics():GetAllActorsOfClass(pc, cls, out) end
-    for i = 1, #out do list[i] = out[i]:get() end
-    return list
-end
-
--- VEmu rereads its ROM folder when RescanManifest is called on its dispenser class. VEmu attaches to that class up
--- to 5 s after it is loaded and a call before that does nothing, so the call is made twice, 7 s apart.
-local function emuRescan(cons)
-    local r = emu.rescan
-    if not r or tickNo < r.due or #cons == 0 then return end -- no console here: wait (see the class note above)
-    local cdo = StaticFindObject(EMU_DISPENSER .. ".Default__BP_CartridgeDispenser_C")
-    if cdo and cdo:IsValid() then
-        cdo:RescanManifest()
-        r.calls = r.calls + 1
-        log("emu: asked VEmu to reread its ROM folder")
-    else
-        local reg = StaticFindObject("/Script/AssetRegistry.Default__AssetRegistryHelpers")
-        pcall(function()
-            return reg:GetAsset({ PackageName = FName(EMU_DISPENSER), AssetName = FName("BP_CartridgeDispenser_C"),
-                ObjectPath = FName(EMU_DISPENSER .. ".BP_CartridgeDispenser_C") })
-        end)
-    end
-    if r.calls >= 2 then emu.rescan = nil else r.due = tickNo + 7 end
-end
-
--- Puts the TV's own picture back.
-local function emuStop()
-    local v = emu.view
-    emu.view = nil
-    if not v then return end
-    pcall(function()
-        if not v.tv:IsValid() then return end
-        local mat = v.tv.dynmat
-        if mat and mat:IsValid() then
-            if v.tex and v.tex:IsValid() then mat:SetTextureParameterValue(FName("tex"), v.tex) end
-            for name, value in pairs(v.was) do mat:SetScalarParameterValue(FName(name), value) end
-        end
-        if v.tagged then setTag(v.tv, "VEmu.AVInput", false) end
-    end)
-end
-
--- Another player's console: the addon says which TV shows it. Standing near that TV asks the addon for the game;
--- it paints the pictures into a texture made here, which is kept on the TV's screen every tick (the game and VEmu
--- write the same material values).
--- shortcut: the TV shows the game whether it is switched on or not, and the sound gets quieter with distance but
--- has no direction; read the TV's power and the player's facing if that is ever wanted.
-local function emuViewTick()
-    local p = pawn()
-    local at = p:K2_GetActorLocation()
-    local best, bestD, miss = nil, nil, 0
-    local bits = { [0] = 1, [1] = 2, [2] = 4, [3] = 8 }
-    for owner, c in pairs(emu.cons) do
-        local tv = byKey("prop_tv2_C", c.tv)
-        if tv then
-            local l = tv:K2_GetActorLocation()
-            local d = math.sqrt((l.X - at.X) ^ 2 + (l.Y - at.Y) ^ 2 + (l.Z - at.Z) ^ 2)
-            local limit = (emu.view and emu.view.owner == owner) and EMU_FAR or EMU_NEAR
-            if d <= limit and (not bestD or d < bestD) then best, bestD = { owner = owner, tv = tv, c = c }, d end
-        elseif c.tv ~= "" and c.tv ~= "None" and bits[owner] then
-            miss = miss + bits[owner]
-        end
-    end
-    local v = emu.view
-    if v and (not best or best.owner ~= v.owner or not v.tv:IsValid() or v.tv:GetAddress() ~= best.tv:GetAddress()) then
-        emuStop()
-        v = nil
-    end
-    local tex, vol = 0, 0
-    if best then
-        local mat = best.tv.dynmat
-        if not v then
-            v = { owner = best.owner, tv = best.tv, was = {} }
-            emu.view = v
-            -- Tell SmartTV+ (if installed) that a console is driving this screen so it stops re-applying its channel.
-            if setTag(best.tv, "VEmu.AVInput", true) then v.tagged = true end
-            pcall(function() v.tex = mat:K2_GetTextureParameterValue(FName("tex")) end)
-            for _, name in ipairs({ "static", "active", "disconnected" }) do
-                pcall(function() v.was[name] = mat:K2_GetScalarParameterValue(FName(name)) end)
-            end
-            log("emu: watching the console of player " .. best.owner)
-        end
-        local c = best.c
-        if c.w and (not (v.rt and v.rt:IsValid()) or v.w ~= c.w or v.h ~= c.h) then
-            local krl = keep("krl", function() return StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary") end)
-            v.rt = krl:CreateRenderTarget2D(p, c.w, c.h, 2, { R = 0, G = 0, B = 0, A = 1 }, false) -- 2 = RTF_RGBA8
-            v.w, v.h = c.w, c.h
-        end
-        if v.rt and v.rt:IsValid() then
-            mat:SetTextureParameterValue(FName("tex"), v.rt)
-            mat:SetScalarParameterValue(FName("static"), 0)
-            mat:SetScalarParameterValue(FName("active"), 1)
-            mat:SetScalarParameterValue(FName("disconnected"), 0) -- or the game's NO SIGNAL card covers the picture
-            tex = v.rt:GetAddress()
-        end
-        vol = math.floor(math.max(0, 1 - bestD / EMU_FAR) * 20 + 0.5) / 20
-    end
-    local sig = (best and best.owner or -1) .. "|" .. tex .. "|" .. vol .. "|" .. miss
-    if sig ~= emu.viewSent then
-        emu.viewSent = sig
-        emit({ t = "emuView", owner = best and best.owner or -1, tex = tex, vol = vol, miss = miss })
-    end
-end
-
--- While this player holds a seat in another player's game, the keys must not also walk the character around.
-local function emuPlay(on)
-    local pc, p = FindFirstOf("PlayerController"), pawn()
-    if not (pc and p) then return end
-    if on then p:DisableInput(pc) else p:EnableInput(pc) end
-    log("emu: " .. (on and "playing along, walking controls off" or "stopped playing, walking controls back"))
-end
-
--- True netplay: the addon asks (emuNet) for my running game to be loaded again with our own core file in place of
--- VEmu's. That file passes everything on to the real core, and lets the addon write down each frame's buttons.
--- VEmu stops for good when a load follows an eject at once, so the load waits five seconds.
-local function emuNetTick(con, rom, tv)
-    if emu.back and con then -- the addon saw the reloaded game run: put it back where it was
-        local slot = emu.back
-        emu.back = nil
-        pcall(function() con:LoadState(slot, {}) end)
-        log("emu: asked VEmu to load the state kept in slot " .. slot)
-    end
-    local n = emu.net
-    if not n then return end
-    if not n.con then
-        if con and rom ~= "" then
-            n.con, n.rom, n.tv, n.at = con, rom, tv, tickNo + 5
-            -- so the game can go on where it was: VEmu writes a saved state into a slot the addon found free
-            if n.keep then pcall(function() con:SaveState(n.keep, {}) end) end
-            -- a console whose game a script takes out forgets its cartridge: remembered here and told again after
-            -- the load, or the cartridge cannot be taken out by hand and VotV saves the console as empty
-            n.had = {}
-            pcall(function()
-                n.had.cart, n.had.id = con.InsertedCartridge, con.InsertedRomId:ToString()
-                n.had.rom, n.had.core = text(con.InsertedRomPath), text(con.InsertedCorePath)
-                n.had.bad, n.had.seed = text(con.InsertedCorruptPath), con.InsertedCorruptSeed
-            end)
-            pcall(function() con:EjectCartridge() end)
-            log("emu: netplay asked; taking the cartridge out to load it through the netplay core")
-        elseif tickNo > n.by then
-            emu.net = nil -- no game runs any more: the request is void
-        end
-    elseif tickNo >= n.at then
-        emu.net = nil
-        if not n.con:IsValid() then return end
-        local ok, err = pcall(function() n.con:LoadCartridge(n.core, n.rom, {}) end)
-        local h = n.had
-        -- the core named here is the cartridge's own, not ours: a VotV save must still work without this mod
-        if ok and h and h.rom and h.rom ~= "" and h.cart and h.cart:IsValid() then
-            local told, why = pcall(function()
-                n.con.InsertedCartridge, n.con.InsertedRomId = h.cart, FName(h.id)
-                n.con.InsertedRomPath, n.con.InsertedCorePath = h.rom, h.core
-                if h.seed ~= nil then n.con.InsertedCorruptPath, n.con.InsertedCorruptSeed = h.bad, h.seed end -- VEmu 1.x only
-            end)
-            if not told then log("emu: could not tell the console its cartridge again: " .. tostring(why)) end
-        end
-        pcall(function() n.con:SetPoweredOn(true) end)
-        local set = n.tv ~= "" and byKey("prop_tv2_C", n.tv)
-        if set then pcall(function() n.con:BindTVCord(set) end) end
-        log(ok and "emu: game loaded through the netplay core" or ("emu: could not load through the netplay core: " .. tostring(err)))
-    end
-end
-
-local function emuTick()
-    local ok, err = pcall(emuViewTick)
-    if not ok then log("emu view error: " .. tostring(err)) end
-    local cons = consoles()
-    local k, rom, tv, tex, core, mine = "", "", "", 0, "", nil
-    for _, con in ipairs(cons) do
-        if con:IsValid() and con.bCartridgeLoaded and not con.bCoreCrashed then
-            local frame = con.LastFrame
-            k, rom, tv = text(con.Key), text(con.InsertedRomPath), text(con.BoundTVKey)
-            if rom == "" then rom = emu.roms[con:GetFullName()] or "" end
-            core = emu.cores[con:GetFullName()] or text(con.InsertedCorePath)
-            tex = frame:IsValid() and frame:GetAddress() or 0
-            mine = con
-            break -- one running console per player for now
-        end
-    end
-    local sig = k .. "|" .. rom .. "|" .. tv .. "|" .. tex .. "|" .. core
-    if sig ~= emu.sent then
-        emu.sent = sig
-        emit({ t = "emu", k = k, rom = rom, tv = tv, tex = tex, core = core })
-    end
-    emuNetTick(mine, rom, tv)
-    emuRescan(cons)
-end
-
 local function tick()
     local msgs = readInbox()
     local live, count = scan()
@@ -1342,22 +1120,6 @@ local function tick()
             if type(m.k) == "string" and type(m.file) == "string" then flags.got[m.k] = m.file end
         elseif m.t == "pic" then
             if role == "client" and type(m.k) == "string" and type(m.file) == "string" then pics.got[m.k] = m.file end
-        elseif m.t == "emuRescan" then
-            emu.rescan = { due = tickNo, calls = 0 }
-        elseif m.t == "emuCon" then
-            if type(m.owner) == "number" then
-                local old = emu.cons[m.owner] -- the picture's size stays: the addon tells it only when it changes
-                emu.cons[m.owner] = m.on and type(m.tv) == "string" and { tv = m.tv, w = old and old.w, h = old and old.h } or nil
-            end
-        elseif m.t == "emuSize" then
-            local c = emu.cons[m.owner]
-            if c and type(m.w) == "number" and type(m.h) == "number" then c.w, c.h = m.w, m.h end
-        elseif m.t == "emuPlay" then
-            pcall(emuPlay, m.on == true)
-        elseif m.t == "emuNet" then
-            if type(m.core) == "string" then emu.net = { core = m.core, keep = type(m.keep) == "number" and m.keep or nil, by = tickNo + 3 } end
-        elseif m.t == "emuNetBack" then
-            if type(m.slot) == "number" then emu.back = m.slot end
         elseif m.t == "role" then
             pics.sent, pics.got = {}, {}
             role = m.r
@@ -1398,8 +1160,6 @@ local function tick()
     if not ok then log("media error: " .. tostring(err)) end
     ok, err = pcall(flagTick, t)
     if not ok then log("flag error: " .. tostring(err)) end
-    ok, err = pcall(emuTick)
-    if not ok then log("emu error: " .. tostring(err)) end
 end
 
 local slowTicks = 0
@@ -1444,7 +1204,6 @@ if os.getenv("VOTV_BUILD_SYNC_TEST") then
         player = player, mediaId = mediaId, tvPosition = tvPosition, withMenu = withMenu,
         media = media, -- lab: probes set media.off to test the game's player without the sync touching it
         FindAllOf = FindAllOf, FindFirstOf = FindFirstOf, -- lab: the test's steps must not hitch the game either
-        emu = emu, -- lab: the emulator tests read what is watched here
     }
     local here = (debug.getinfo(1, "S").source:match("^@(.*[\\/])") or "")
     local ok, err = pcall(dofile, here .. "selftest.lua")

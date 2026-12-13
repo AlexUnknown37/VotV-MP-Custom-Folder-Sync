@@ -88,9 +88,11 @@ void Load() {
 }
 void Draw() {
     ImGui::SeparatorText("Keys");
+    const bool pairedNetplay = emu::Connected();
     const struct { int which; const std::atomic<int>* key; const char* what; } rows[] = {
         {1, &menu, "Open or close this menu"}, {2, &seat, "Join or leave a console game at its TV"}};
-    for (const auto& row : rows) {
+    for (int idx = 0; idx < (pairedNetplay ? 2 : 1); ++idx) {
+        const auto& row = rows[idx];
         ImGui::PushID(row.which);
         if (waiting == row.which) ImGui::TextUnformatted("Press the new key, with Shift, Ctrl or Alt held if you like (Esc keeps the old one)...");
         else if (ImGui::Button("Change")) { waiting = row.which; refused.clear(); }
@@ -100,15 +102,17 @@ void Draw() {
     }
     if (!refused.empty()) ImGui::TextWrapped("%s", refused.c_str());
     ImGui::TextWrapped("The menu key never reaches the game, so pick one the game does not use (it saves with F5 and F6).");
-    static const char* pads[] = {"Any gamepad", "Gamepad 1", "Gamepad 2", "Gamepad 3", "Gamepad 4", "Keyboard only"};
-    int chosen = pad.load() < 0 ? 5 : pad.load();
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
-    if (ImGui::Combo("Controller when you play along at a console", &chosen, pads, 6)) {
-        pad.store(chosen == 5 ? -1 : chosen);
-        if (const auto error = Save(); !error.empty()) refused = "The controller works now but could not be saved: " + error;
+    if (pairedNetplay) {
+        static const char* pads[] = {"Any gamepad", "Gamepad 1", "Gamepad 2", "Gamepad 3", "Gamepad 4", "Keyboard only"};
+        int chosen = pad.load() < 0 ? 5 : pad.load();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+        if (ImGui::Combo("Controller when you play along at a console", &chosen, pads, 6)) {
+            pad.store(chosen == 5 ? -1 : chosen);
+            if (const auto error = Save(); !error.empty()) refused = "The controller works now but could not be saved: " + error;
+        }
+        ImGui::TextWrapped("The buttons are those you set in VEmu for that kind of console (VEmu's F9 menu > Controls at your own console, "
+            "or its keymaps folder); without them, the usual keys. Xbox-style gamepads, and any gamepad through Steam Input.");
     }
-    ImGui::TextWrapped("The buttons are those you set in VEmu for that kind of console (VEmu's F9 menu > Controls at your own console, "
-        "or its keymaps folder); without them, the usual keys. Xbox-style gamepads, and any gamepad through Steam Input.");
 }
 }
 namespace {

@@ -54,6 +54,7 @@ void Menu() {
         ImGui::TextWrapped("BIOS/system folder: %s\\system (synced only when you confirm)", emulation);
         ImGui::TextWrapped("Cores are executable emulator plugins from this host. Enable this only for a host whose cores you accept.");
         edit |= ImGui::Checkbox("Offer the ROM I am playing to the other players (they choose Download or Just watch)", &shareRomOnPlay);
+        if (!emu::Connected()) ImGui::TextDisabled("Install VEmu MP Video Streaming or VotV True Netplay to watch and play VEmu consoles together.");
     }
     edit |= ImGui::InputInt("Check interval (seconds)", &interval);
     ImGui::BeginDisabled(view.busy);

@@ -43,6 +43,7 @@ struct Peer {
     uint64_t localNonce, remoteNonce = 0;
     Clock::time_point lastHello{};
     int hellos = 0;
+    bool hasSync = true; // false when peer runs standalone True Netplay without Folder Sync
     std::deque<std::string> buildQueue; // building lines waiting for send-buffer room
     double buildTokens = 40;            // host: client intents allowed now (20/s, burst 40)
     int buildFrames = 0;                // host: new frames this client created this session
@@ -208,11 +209,11 @@ void PumpBuild() {
         for (auto& line : build::TakeLua()) {
             if (emu::FromLua(line)) continue;
             if (!client) build::Track(line);
-            for (auto& [_, peer] : peers) if (peer.active) QueueBuild(peer, line);
+            for (auto& [_, peer] : peers) if (peer.active && peer.hasSync) QueueBuild(peer, line);
         }
     }
     for (auto& [_, peer] : peers) {
-        while (peer.active && !peer.buildQueue.empty()) {
+        while (peer.active && peer.hasSync && !peer.buildQueue.empty()) {
             const auto& line = peer.buildQueue.front();
             if (!Send(peer, Kind::Build, {reinterpret_cast<const uint8_t*>(line.data()), line.size()})) break;
             peer.buildQueue.pop_front();
@@ -236,6 +237,7 @@ bool Initialize(const SteamNetworkingIdentity* identity, SteamNetworkingErrMsg& 
 void PublishLink() {
     Link link; link.epoch = epoch;
     for (auto& [_, peer] : peers) {
+        if (!peer.hasSync) continue;
         link.host = peer.host;
         if (peer.active) { link.running = true; link.peers[peer.slot] = peer.generation; }
     }
@@ -383,8 +385,19 @@ bool NetworkTick() {
             ReceiveBuildSafely(peer, packet->body);
         } else if ((packet->kind == Kind::Emu || packet->kind == Kind::Live) && peer.active && packet->receiver == peer.localNonce
             && packet->sender == peer.remoteNonce) {
+            if (packet->kind == Kind::Emu) {
+                const auto msg = nlohmann::json::parse(packet->body.begin(), packet->body.end(), nullptr, false);
+                if (msg.is_object() && msg.value("op", std::string()) == "caps" && !msg.value("sync", true)) {
+                    if (peer.hasSync) {
+                        peer.hasSync = false;
+                        peer.buildQueue.clear();
+                        Log("Peer " + std::to_string(peer.slot) + " is running standalone VotV True Netplay (skipping Folder Sync)");
+                    }
+                    continue;
+                }
+            }
             emu::Receive(peer.slot, packet->kind == Kind::Live, packet->body);
-        } else if (packet->kind == Kind::Data && peer.active && packet->receiver == peer.localNonce
+        } else if (packet->kind == Kind::Data && peer.active && peer.hasSync && packet->receiver == peer.localNonce
             && packet->sender == peer.remoteNonce) {
             PublishLink();
             if (!Service().Receive({peer.slot, peer.generation, epoch, {packet->body.begin(), packet->body.end()}})) {
@@ -413,7 +426,7 @@ bool NetworkTick() {
     PublishLink();
     bool drained = false; // sent, or refused for now: either way more waits, so the next pass must come soon
     Service().Drain([&](const Frame& frame) {
-        for (auto& [_, peer] : peers) if (peer.active && peer.slot == frame.peer && peer.generation == frame.generation) {
+        for (auto& [_, peer] : peers) if (peer.active && peer.hasSync && peer.slot == frame.peer && peer.generation == frame.generation) {
             drained = true;
             if (!Send(peer, Kind::Data, frame.bytes)) return false;
             return true;
