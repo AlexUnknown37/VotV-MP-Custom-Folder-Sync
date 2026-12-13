@@ -2,7 +2,13 @@
 
 What each build was tested with, moved here from the README. What changed in each build: CHANGELOG.md.
 
-The true netplay runs below were made while it was still part of this mod; it is now the separate VotV True Netplay mod, and what was run again after the split is in that mod's change list.
+As of **0.6.0**, all VEmu console multiplayer (live video streaming, P2–P4 controls, and True Netplay) lives in **VotV True Netplay** (`0.2.0+`) and the standalone **VEmu MP Video Streaming** (`0.1.0+`), both of which auto-pair with Folder Sync. Earlier VEmu runs below were made before the modular split.
+
+0.6.0 test 1 (modular split & `folder_sync_host_connect` ABI v1): 115 native unit checks and 52 regression checks passed with Folder Sync slimmed down (no Opus, Media Foundation, OpenH264, XInput, or VEmu runtime). Verified in the isolated two-game lab across four scenarios:
+- **Paired (`Folder Sync 0.6.0 + True Netplay 0.2.0`):** both games auto-paired cleanly, ran 3,001 frames of SNES True Netplay in step (50/50 state checks equal, 0 repairs), delivered guest buttons and analog sticks in both True Netplay and video fallback, and surfaced the exact-ROM F8 sync prompt across the host-plugin ABI.
+- **Standalone (`True Netplay 0.2.0` alone):** 17/17 checks passed without Folder Sync installed (3,003 frames, 50/50 state checks equal, 0 repairs, ~48–50 TV paints/s).
+- **Mixed cross-play (paired host ↔ standalone client):** paired Folder Sync host detected `{"op":"caps","sync":false}` and cleanly skipped Folder Sync for the standalone peer while True Netplay ran 2,844 frames in step (47/47 state checks equal, 0 repairs).
+- **Standalone VEmu MP Video Streaming (`0.1.0`) + duplicate-mod guard:** standalone video streaming delivered live 256×224 H.264 video (61/64 lit TV pixels) plus P2 buttons and analog stick; when all three mods were installed together, VEmu MP Video Streaming detected True Netplay, stood down both DLL and Lua with zero standalone hooks, and fired the duplicate-mod warning while True Netplay stayed paired with Folder Sync.
 
 0.5.0 test 4 (exact Netplay file sync & force-join toggle, ABI v3): 115 native unit checks (including MZ-disguised BIOS rejection, no auto-download of BIOS files on join, explicit Netplay BIOS sync prompt, replacement backup and auto-retry signal), 52 regression checks, and 11 `netplay-test connect` checks (missing core/BIOS/ROM sync requests, retry, clearing prompts on seat leave, and Advanced force-join matching ROM by stem) all passed. Two-game live lab run under ABI v3 stayed at 74/74 state checks equal with 0 repairs.
 
